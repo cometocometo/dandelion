@@ -4,12 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Design Solution</title>
-<meta name="claude:search" content="An animated landing page built from a scanned radial network poster: thousands of fine coloured branches spreading from one hub like a dandelion seed head. Moving the mouse bends the drawing like wind, and a click blows pieces of the artwork away before they grow back. Shown pixel for pixel on a coffee-brown page.">
-
+<meta name="claude:search" content="An animated landing page built from a scanned radial network poster: thousands of fine coloured branches spreading from one hub like a dandelion seed head, shown at full screen height with every line kept one pixel wide. Moving the mouse bends the drawing like wind, and a click blows pieces of the artwork away before they grow back. Shown on a warm paper-coloured page.">
 <style>
-  :root{--bg:#6f4e37;--fg:#f3e9dc;--muted:#c8b39e;--accent:#8fe3c8}  /* coffee page, cream text */
-  html,body{margin:0;background:var(--bg);overflow-x:hidden}
-  canvas{position:absolute;left:0;top:0;display:block;cursor:crosshair;touch-action:pan-y}
+  :root{--bg:#f5efe4;--fg:#24231f;--muted:#8a857a;--accent:#0d7a72}  /* warm paper, dark ink text */
+  html,body{margin:0;height:100%;background:var(--bg);overflow:hidden}
+  canvas{position:fixed;left:0;top:0;width:100vw;height:100vh;display:block;cursor:crosshair;touch-action:none}
   .t{position:fixed;right:34px;top:30px;margin:0;text-align:right;font:600 12px/1.4 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:.34em;text-transform:uppercase;color:var(--fg);pointer-events:none;user-select:none}
   .t span{display:block;margin-top:6px;font-weight:400;letter-spacing:.18em;color:var(--muted);text-transform:lowercase}
   .hint{position:fixed;right:34px;bottom:70px;text-align:right;font:11px/1.6 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:.12em;color:var(--muted);pointer-events:none;user-select:none;transition:opacity 1.2s}
@@ -27,113 +26,125 @@
 'use strict';
 // ---- source artwork: the paper area of the scan, without the grey frame ----
 const SRC='assets/source.webp', CROP={x:47,y:13,w:826,h:1217};
-const HUB={x:263,y:640};          // where the rays meet, in artwork pixels
-const TS=10;                      // fragment size (artwork px) for blowing off
-const GS=24;                      // spring grid spacing (artwork px)
-const params=new URLSearchParams(location.search);
-const TEST=params.has('test');    // keeps the drawing buffer readable for the pixel test
+const HUB={x:263,y:640};   // where the rays meet, in artwork pixels
+const TS=10;               // fragment size (artwork px) for blowing off
+const GS=24;               // spring grid spacing (artwork px)
+const NOISE=10;            // ink depth at or below this is compression noise, not ink
+const SPECK=28,INK0=100;   // solid-ink rule (see below)
+const RIDGE=3;             // how hard the soft sides of a line are faded
 
 const cv=document.getElementById('c');
-const gl=cv.getContext('webgl2',{antialias:false,alpha:true,premultipliedAlpha:true,preserveDrawingBuffer:TEST});
-if(params.get('bg'))document.documentElement.style.setProperty('--bg','#'+params.get('bg').replace(/[^0-9a-f]/gi,''));
+const gl=cv.getContext('webgl2',{antialias:false,alpha:true,premultipliedAlpha:true});
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const img=new Image();img.src=SRC;await img.decode();
-const IW=CROP.w,IH=CROP.h;
+const IW=CROP.w,IH=CROP.h,NP=IW*IH;
 const c2=document.createElement('canvas');c2.width=IW;c2.height=IH;
 const x2=c2.getContext('2d',{willReadFrequently:true});x2.drawImage(img,CROP.x,CROP.y,IW,IH,0,0,IW,IH);
 const src=x2.getImageData(0,0,IW,IH).data;
-// Ink over white, stored premultiplied: alpha = darkest channel's ink, colour = c - (1 - alpha).
-// Drawn with ONE, ONE_MINUS_SRC_ALPHA over white this gives back every source byte exactly.
-// The paper is removed: what is left is ink with its own alpha, so any page colour shows through.
-// Each pixel takes as much opacity as the strongest ink beside it (5x5) explains, so thin and pale
-// strokes stay solid on dark pages. Stored premultiplied as P = c - 255 + A, so over white it still
-// gives back every source byte exactly, for any A >= the pixel's own ink.
-// Near-white specks (ink <= NOISE) are compression noise in the source, not ink: they are cleared.
-const NOISE=0;let cleared=0;   // 0: keep every source pixel
-const SPECK=28,INK0=100;      // below SPECK of ink nearby: just a speck; INK0: depth of the palest real ink
-const dsrc=new Uint8Array(IW*IH);
-for(let i=0;i<IW*IH;i++)dsrc[i]=255-Math.min(src[i*4],src[i*4+1],src[i*4+2]);
-const ink=new Uint8Array(IW*IH*4);
+
+// ================= ink =================
+// Paper removed: each pixel becomes ink with its own opacity. A pixel takes as much opacity as the
+// strongest ink beside it explains, so strokes stay solid on the coffee page; faint specks stay faint.
+// Stored premultiplied as P = c - 255 + A (over white this gives back the source byte exactly).
+const dep=new Uint8Array(NP);
+for(let i=0;i<NP;i++)dep[i]=255-Math.min(src[i*4],src[i*4+1],src[i*4+2]);
+const ink=new Uint8Array(NP*4);
 for(let y=0;y<IH;y++)for(let x=0;x<IW;x++){
-  const i=y*IW+x,amin=dsrc[i];
-  if(amin<=NOISE){if(amin)cleared++;continue}
+  const i=y*IW+x,amin=dep[i];if(amin<=NOISE)continue;
   let best=i,bd=amin;
-  for(let v=Math.max(0,y-2);v<=Math.min(IH-1,y+2);v++)for(let u=Math.max(0,x-2);u<=Math.min(IW-1,x+2);u++){const q=v*IW+u;if(dsrc[q]>bd){bd=dsrc[q];best=q}}
-  const r=src[i*4],g=src[i*4+1],b=src[i*4+2];
-  const kr=255-src[best*4],kg=255-src[best*4+1],kb=255-src[best*4+2];
-  // Faint specks with no real ink nearby stay faint (pure paper removal).
-  // Otherwise the nearby ink counts as at least INK0 deep, so a pale pixel next to a pale
-  // stroke is not made fully solid: only real strokes become solid.
-  let A=amin;
-  if(bd>=SPECK){const proj=((255-r)*kr+(255-g)*kg+(255-b)*kb)/(kr*kr+kg*kg+kb*kb)*(bd/Math.max(bd,INK0));
+  for(let v=Math.max(0,y-2);v<=Math.min(IH-1,y+2);v++)for(let u=Math.max(0,x-2);u<=Math.min(IW-1,x+2);u++){const q=v*IW+u;if(dep[q]>bd){bd=dep[q];best=q}}
+  const r=src[i*4],g=src[i*4+1],b=src[i*4+2];let A=amin;
+  if(bd>=SPECK){const kr=255-src[best*4],kg=255-src[best*4+1],kb=255-src[best*4+2];
+    const proj=((255-r)*kr+(255-g)*kg+(255-b)*kb)/(kr*kr+kg*kg+kb*kb)*(bd/Math.max(bd,INK0));
     A=Math.max(amin,Math.min(255,Math.round(255*proj)))}
-  ink[i*4]=r-255+A;ink[i*4+1]=g-255+A;ink[i*4+2]=b-255+A;ink[i*4+3]=A;
+  // keep the line, drop its blur: a pixel much paler than the darkest pixel next to it is the soft
+  // side of a line, not the line. It fades with (depth / darkest neighbour)^RIDGE.
+  let mx=amin;for(let v=Math.max(0,y-1);v<=Math.min(IH-1,y+1);v++)for(let u=Math.max(0,x-1);u<=Math.min(IW-1,x+1);u++)mx=Math.max(mx,dep[v*IW+u]);
+  const f=Math.pow(amin/mx,RIDGE);if(f<0.12)continue;
+  ink[i*4]=(r-255+A)*f;ink[i*4+1]=(g-255+A)*f;ink[i*4+2]=(b-255+A)*f;ink[i*4+3]=A*f;
 }
-const tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);
-gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
-gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,IW,IH,0,gl.RGBA,gl.UNSIGNED_BYTE,ink);
-gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+// ================= hairline graph =================
+// Every ink pixel is joined to its ink neighbours (right, down, and a diagonal where no corner pixel
+// joins them already). Drawn 1 device pixel wide, a one-pixel line of the source stays one line,
+// and filled areas stay filled at any size. Nothing is traced or guessed.
+const TW=Math.ceil(IW/TS),TH=Math.ceil(IH/TS),NTILE=TW*TH,tileHas=new Uint8Array(NTILE);
+const on=i=>ink[i*4+3]>0;
+let cnt=0;
+const pairs=new Uint32Array(NP*3);
+for(let y=0;y<IH;y++)for(let x=0;x<IW;x++){
+  const i=y*IW+x;if(!on(i))continue;
+  const e=x<IW-1&&on(i+1),s=y<IH-1&&on(i+IW),w=x>0&&on(i-1),n=y>0&&on(i-IW);
+  const se=x<IW-1&&y<IH-1&&on(i+IW+1)&&!e&&!s,sw=x>0&&y<IH-1&&on(i+IW-1)&&!w&&!s;
+  if(e){pairs[cnt++]=i;pairs[cnt++]=i+1}
+  if(s){pairs[cnt++]=i;pairs[cnt++]=i+IW}
+  if(se){pairs[cnt++]=i;pairs[cnt++]=i+IW+1}
+  if(sw){pairs[cnt++]=i;pairs[cnt++]=i+IW-1}
+  const ne=x<IW-1&&y>0&&on(i-IW+1),nw=x>0&&y>0&&on(i-IW-1);
+  if(!(e||s||w||n||se||sw||ne||nw)){pairs[cnt++]=i;pairs[cnt++]=i}   // lone dot
+  tileHas[Math.floor(y/TS)*TW+Math.floor(x/TS)]=1;
+}
+const NS=cnt/2;
 
-// ---- fragments: only tiles that hold ink ----
-const tiles=[];
-for(let ty=0;ty<IH;ty+=TS)for(let tx=0;tx<IW;tx+=TS){
-  const w=Math.min(TS,IW-tx),h=Math.min(TS,IH-ty);let s=0;
-  for(let y=ty;y<ty+h;y++)for(let x=tx;x<tx+w;x++)s+=ink[(y*IW+x)*4+3];
-  if(s>0)tiles.push([tx,ty,w,h,s]);
-}
-const NT=tiles.length;
-const rest=new Float32Array(NT*8),uv=new Float32Array(NT*8),pos=new Float32Array(NT*8),alpha=new Float32Array(NT*4);
-const idx=new Uint32Array(NT*6);
-const st=new Uint8Array(NT),tA=new Float32Array(NT),tB=new Float32Array(NT); // state, timers
-const fly=new Float32Array(NT*16); // cx cy vx vy rot vr scale life + 8 rel corner coords
-for(let k=0;k<NT;k++){
-  const [x,y,w,h]=tiles[k],q=[x,y,x+w,y,x,y+h,x+w,y+h];
-  for(let j=0;j<8;j++){rest[k*8+j]=q[j];uv[k*8+j]=q[j]/(j%2?IH:IW)}
-  const v=k*4;idx.set([v,v+1,v+2,v+2,v+1,v+3],k*6);
-}
-
-// ---- spring grid: the wind bends the drawing as one soft sheet ----
+// ================= GL =================
+function sh(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(o);return o}
+function program(vs,fs){const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,vs));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw gl.getProgramInfoLog(p);return p}
 const GX=Math.ceil(IW/GS)+1,GY=Math.ceil(IH/GS)+1,NG=GX*GY;
-const gdx=new Float32Array(NG),gdy=new Float32Array(NG),gvx=new Float32Array(NG),gvy=new Float32Array(NG),gpin=new Float32Array(NG);
-const tdx=new Float32Array(NG),tdy=new Float32Array(NG);
-for(let j=0;j<GY;j++)for(let i=0;i<GX;i++){const r=Math.hypot(i*GS-HUB.x,j*GS-HUB.y);const u=Math.min(1,Math.max(0,(r-25)/260));gpin[j*GX+i]=u*u*(3-2*u)}
-
-// ---- GL program ----
-const VS=`#version 300 es
-layout(location=0) in vec2 p; layout(location=1) in vec2 t; layout(location=2) in float a;
-uniform vec2 uRes; uniform vec3 uXf;
-out vec2 vT; out float vA;
-void main(){ vec2 s=p*uXf.x+uXf.yz; vec2 c=s/uRes*2.-1.; gl_Position=vec4(c.x,-c.y,0,1); vT=t; vA=a; }`;
-const FS=`#version 300 es
-precision highp float; in vec2 vT; in float vA; uniform sampler2D uTex; out vec4 o;
-void main(){ o=texture(uTex,vT)*vA; }`;
-function sh(type,s){const o=gl.createShader(type);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(o);return o}
-const prog=gl.createProgram();gl.attachShader(prog,sh(gl.VERTEX_SHADER,VS));gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,FS));gl.linkProgram(prog);
-if(!gl.getProgramParameter(prog,gl.LINK_STATUS))throw gl.getProgramInfoLog(prog);
-const uRes=gl.getUniformLocation(prog,'uRes'),uXf=gl.getUniformLocation(prog,'uXf');
+const TROWS=Math.ceil(NTILE/128);
+const prog=program(`#version 300 es
+precision highp float; precision highp int;
+layout(location=0) in vec2 corner; layout(location=1) in uvec2 pr;
+uniform highp sampler2D uGrid; uniform highp sampler2D uTile; uniform highp sampler2D uInk;
+uniform vec2 uRes; uniform float uK;
+const float GS=${GS}.0; const int GX=${GX}, GY=${GY}, TW=${TW}, TS=${TS}, TROWS=${TROWS}, IW=${IW};
+vec2 D(vec2 p){ vec2 g=p/GS; ivec2 i=clamp(ivec2(floor(g)),ivec2(0),ivec2(GX-2,GY-2)); vec2 f=clamp(g-vec2(i),0.,1.);
+  vec2 a=texelFetch(uGrid,i,0).xy,b=texelFetch(uGrid,i+ivec2(1,0),0).xy,c=texelFetch(uGrid,i+ivec2(0,1),0).xy,d=texelFetch(uGrid,i+ivec2(1,1),0).xy;
+  return mix(mix(a,b,f.x),mix(c,d,f.x),f.y); }
+vec2 place(vec2 p,int t,out float al){
+  ivec2 tc=ivec2(t%128,t/128); vec4 A=texelFetch(uTile,tc,0); vec4 B=texelFetch(uTile,tc+ivec2(0,TROWS),0);
+  al=B.y; vec2 c=(vec2(float(t%TW),float(t/TW))+.5)*float(TS);
+  if(A.w>.5){ float cr=cos(A.z),sr=sin(A.z); vec2 r=p-c; return A.xy+vec2(r.x*cr-r.y*sr,r.x*sr+r.y*cr); }
+  vec2 dc=c+D(c), dp=p+D(p); return dc+(dp-dc)*B.x; }
+out vec4 vC; out float vS;
+void main(){
+  ivec2 qa=ivec2(int(pr.x)%IW,int(pr.x)/IW), qb=ivec2(int(pr.y)%IW,int(pr.y)/IW);
+  vec2 pa=vec2(qa)+.5, pb=vec2(qb)+.5; vec2 mid=(pa+pb)*.5;
+  int t=int(mid.y)/TS*TW+int(mid.x)/TS; float al;
+  vec2 a=place(pa,t,al)*uK, b=place(pb,t,al)*uK;
+  vec2 d=b-a; float l=length(d); vec2 dir=l>1e-4?d/l:vec2(1.,0.); vec2 n=vec2(-dir.y,dir.x);
+  vec2 p=mix(a,b,corner.x)+dir*(corner.x*2.-1.)*.5+n*corner.y*1.5;
+  vS=corner.y*1.5; vC=mix(texelFetch(uInk,qa,0),texelFetch(uInk,qb,0),corner.x)*al;
+  vec2 c=p/uRes*2.-1.; gl_Position=vec4(c.x,-c.y,0.,1.); }`,
+`#version 300 es
+precision highp float; in vec4 vC; in float vS; out vec4 o;
+void main(){ float a=clamp(1.-abs(vS),0.,1.); if(a*vC.a<.003)discard; o=vC*a; }`);
+const U={};for(const n of ['uGrid','uTile','uInk','uRes','uK'])U[n]=gl.getUniformLocation(prog,n);
 const vao=gl.createVertexArray();gl.bindVertexArray(vao);
-const bPos=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bPos);gl.bufferData(gl.ARRAY_BUFFER,pos.byteLength,gl.DYNAMIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
-const bUV=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bUV);gl.bufferData(gl.ARRAY_BUFFER,uv,gl.STATIC_DRAW);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,2,gl.FLOAT,false,0,0);
-const bA=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bA);gl.bufferData(gl.ARRAY_BUFFER,alpha.byteLength,gl.DYNAMIC_DRAW);gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,1,gl.FLOAT,false,0,0);
-const bI=gl.createBuffer();gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,bI);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,idx,gl.STATIC_DRAW);
+const bCorner=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bCorner);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,-1,0,1,1,-1,1,1]),gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+const bPairs=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bPairs);gl.bufferData(gl.ARRAY_BUFFER,pairs.subarray(0,cnt),gl.STATIC_DRAW);
+gl.enableVertexAttribArray(1);gl.vertexAttribIPointer(1,2,gl.UNSIGNED_INT,0,0);gl.vertexAttribDivisor(1,1);
 gl.bindVertexArray(null);
+function tex(ifmt,fmt,type,w,h,data){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+  gl.texImage2D(gl.TEXTURE_2D,0,ifmt,w,h,0,fmt,type,data);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t}
+const texInk=tex(gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,IW,IH,ink);
+const gridData=new Float32Array(NG*2),texGrid=tex(gl.RG32F,gl.RG,gl.FLOAT,GX,GY,gridData);
+const tileData=new Float32Array(128*TROWS*2*4);
+for(let t=0;t<NTILE;t++){const b=(TROWS*128+t)*4;tileData[b]=1;tileData[b+1]=1}  // scale 1, alpha 1
+const texTile=tex(gl.RGBA32F,gl.RGBA,gl.FLOAT,128,TROWS*2,tileData);
 
-// ---- layout: one artwork pixel = one screen (device) pixel, never resampled ----
-// The canvas starts at the page corner; its backing store is in device pixels and the artwork is
-// drawn at (0,0) with scale 1, so at rest every screen pixel is a source pixel. Taller art scrolls.
-let W,H,DPR;
-function resize(){
-  DPR=devicePixelRatio||1;
-  W=Math.max(IW,Math.ceil(document.documentElement.clientWidth*DPR));H=Math.max(IH,Math.ceil(innerHeight*DPR));
-  cv.width=W;cv.height=H;cv.style.width=(W/DPR)+'px';cv.style.height=(H/DPR)+'px';
-}
-resize();addEventListener('resize',resize);
+// ================= layout: the art fills the screen height, against the left edge =================
+let W,H,DPR,K,dirty=2;
+function resize(){DPR=devicePixelRatio||1;W=Math.round(innerWidth*DPR);H=Math.round(innerHeight*DPR);cv.width=W;cv.height=H;K=H/IH;dirty=2}
+resize();addEventListener('resize',resize);addEventListener('visibilitychange',()=>{dirty=2});
 
-// ---- input ----
+// ================= wind =================
+const gdx=new Float32Array(NG),gdy=new Float32Array(NG),gvx=new Float32Array(NG),gvy=new Float32Array(NG),gpin=new Float32Array(NG),tdx=new Float32Array(NG),tdy=new Float32Array(NG);
+for(let j=0;j<GY;j++)for(let i=0;i<GX;i++){const r=Math.hypot(i*GS-HUB.x,j*GS-HUB.y);const u=Math.min(1,Math.max(0,(r-25)/260));gpin[j*GX+i]=u*u*(3-2*u)}
 const m={x:-1e4,y:-1e4,vx:0,vy:0,last:0,in:false};let lastMove=0;
-const toA=(x,y)=>{const r=cv.getBoundingClientRect();return [(x-r.left)*DPR,(y-r.top)*DPR]};
+const toA=(x,y)=>[x*DPR/K,y*DPR/K];
 cv.addEventListener('pointermove',e=>{
   const now=performance.now()/1000,[x,y]=toA(e.clientX,e.clientY),dt=Math.max(now-m.last,1/240);
   if(m.in&&dt<0.2){const k=Math.min(1,dt*14);m.vx+=((x-m.x)/dt-m.vx)*k;m.vy+=((y-m.y)/dt-m.vy)*k}
@@ -142,106 +153,100 @@ cv.addEventListener('pointermove',e=>{
 cv.addEventListener('pointerleave',()=>{m.in=false});
 cv.addEventListener('pointerdown',e=>{const [x,y]=toA(e.clientX,e.clientY);blow(x,y);hint.style.opacity=0});
 const hint=document.getElementById('hint');
-const gusts=[];
-
-let WX=0,WY=0;
-function wind(x,y,t){
-  let a=0,b=0;   // no idle breeze: at rest the artwork sits exactly on its pixels
+const gusts=[];let WX=0,WY=0;
+function wind(x,y){
+  let a=0,b=0;   // no idle breeze: at rest the drawing sits still
   const dx=x-m.x,dy=y-m.y,d2=dx*dx+dy*dy;
   if(d2<160000){const f=Math.exp(-d2/14000);a+=m.vx*f;b+=m.vy*f}
   for(const g of gusts){const ex=x-g.x,ey=y-g.y,d=Math.sqrt(ex*ex+ey*ey)+1e-3,q=d-g.r;if(q*q<40000){const s=g.a*Math.exp(-q*q/6000);a+=ex/d*s;b+=ey/d*s}}
   WX=a;WY=b;
 }
+function bendAt(x,y){const gx=Math.min(GX-1.001,Math.max(0,x/GS)),gy=Math.min(GY-1.001,Math.max(0,y/GS)),i=gx|0,j=gy|0,fx=gx-i,fy=gy-j,n=j*GX+i;
+  return [(gdx[n]*(1-fx)+gdx[n+1]*fx)*(1-fy)+(gdx[n+GX]*(1-fx)+gdx[n+GX+1]*fx)*fy,(gdy[n]*(1-fx)+gdy[n+1]*fx)*(1-fy)+(gdy[n+GX]*(1-fx)+gdy[n+GX+1]*fx)*fy]}
 
+// ================= blowing off =================
+const st=new Uint8Array(NTILE),tA=new Float32Array(NTILE),tB=new Float32Array(NTILE),fl=new Float32Array(NTILE*7); // x y vx vy rot vr life
+let active=0;
 function blow(cx,cy){
   const now=performance.now()/1000,RB=120;
   gusts.push({x:cx,y:cy,r:0,a:2600});
-  for(let k=0;k<NT;k++){
-    if(st[k]!==0)continue;
-    const o=k*8,tx=(pos[o]+pos[o+6])/2,ty=(pos[o+1]+pos[o+7])/2,dx=tx-cx,dy=ty-cy,d=Math.hypot(dx,dy);
+  for(let t=0;t<NTILE;t++){
+    if(!tileHas[t]||st[t]!==0)continue;
+    const rx=(t%TW+.5)*TS,ry=(((t/TW)|0)+.5)*TS,[bx,by]=bendAt(rx,ry),tx=rx+bx,ty=ry+by,dx=tx-cx,dy=ty-cy,d=Math.hypot(dx,dy);
     if(d>RB||Math.random()>1.25-d/RB)continue;
-    if(Math.hypot(tx-HUB.x,ty-HUB.y)<30)continue; // the hub holds
-    const f=k*16,sp=(160+Math.random()*320)*(1.2-d/RB*0.6);
-    fly[f]=tx;fly[f+1]=ty;fly[f+2]=dx/(d+1e-3)*sp+m.vx*0.25+(Math.random()-.5)*60;fly[f+3]=dy/(d+1e-3)*sp+m.vy*0.25-40-Math.random()*50;
-    fly[f+4]=0;fly[f+5]=(Math.random()-.5)*5;fly[f+6]=1;fly[f+7]=3+Math.random()*3.5;
-    for(let j=0;j<4;j++){fly[f+8+j*2]=pos[o+j*2]-tx;fly[f+9+j*2]=pos[o+j*2+1]-ty}
-    st[k]=1;tA[k]=now;tB[k]=now+fly[f+7]+2+Math.random()*4;
+    if(Math.hypot(rx-HUB.x,ry-HUB.y)<30)continue; // the hub holds
+    const f=t*7,sp=(160+Math.random()*320)*(1.2-d/RB*0.6);
+    fl[f]=tx;fl[f+1]=ty;fl[f+2]=dx/(d+1e-3)*sp+m.vx*0.25+(Math.random()-.5)*60;fl[f+3]=dy/(d+1e-3)*sp+m.vy*0.25-40-Math.random()*50;
+    fl[f+4]=0;fl[f+5]=(Math.random()-.5)*5;fl[f+6]=3+Math.random()*3.5;
+    st[t]=1;tA[t]=now;tB[t]=now+fl[f+6]+2+Math.random()*4;active++;
   }
 }
 
-// ---- frame ----
-let prev=performance.now()/1000,fpsN=0,fpsT=prev,fps=0,simMs=0;const T0=prev;
+// ================= frame =================
+let prev=performance.now()/1000,fpsN=0,fpsT=prev,fps=0,simMs=0,moving=false;
 function frame(){
-  const now=performance.now()/1000,dt=Math.min(now-prev,1/30);prev=now;const t=now-T0;
+  const now=performance.now()/1000,dt=Math.min(now-prev,1/30);prev=now;
   fpsN++;if(now-fpsT>1){fps=fpsN/(now-fpsT);fpsN=0;fpsT=now}
   const s0=performance.now();
   if(now-lastMove>0.05){const k=Math.exp(-dt*9);m.vx*=k;m.vy*=k}
   for(let i=gusts.length-1;i>=0;i--){const g=gusts[i];g.r+=dt*700;g.a*=Math.exp(-dt*1.8);if(g.a<20)gusts.splice(i,1)}
 
-  // spring grid with neighbour coupling, so the sheet bends smoothly
-  const K=22,C=Math.sqrt(K)*0.7,GAIN=0.32,COUP=14;
+  const K_=22,C=Math.sqrt(K_)*0.7,GAIN=0.32,COUP=14;let any=false;
   for(let j=0;j<GY;j++)for(let i=0;i<GX;i++){
-    const n=j*GX+i;wind(i*GS+gdx[n],j*GS+gdy[n],t);
+    const n=j*GX+i;wind(i*GS+gdx[n],j*GS+gdy[n]);
     let lx=0,ly=0,c=0;
     if(i>0){lx+=gdx[n-1];ly+=gdy[n-1];c++}if(i<GX-1){lx+=gdx[n+1];ly+=gdy[n+1];c++}
     if(j>0){lx+=gdx[n-GX];ly+=gdy[n-GX];c++}if(j<GY-1){lx+=gdx[n+GX];ly+=gdy[n+GX];c++}
     const p=gpin[n];
-    tdx[n]=(WX*GAIN*p-K*gdx[n]+COUP*(lx/c-gdx[n])-C*gvx[n]);
-    tdy[n]=(WY*GAIN*p-K*gdy[n]+COUP*(ly/c-gdy[n])-C*gvy[n]);
+    tdx[n]=WX*GAIN*p-K_*gdx[n]+COUP*(lx/c-gdx[n])-C*gvx[n];
+    tdy[n]=WY*GAIN*p-K_*gdy[n]+COUP*(ly/c-gdy[n])-C*gvy[n];
   }
   for(let n=0;n<NG;n++){gvx[n]+=tdx[n]*dt;gvy[n]+=tdy[n]*dt;gdx[n]=(gdx[n]+gvx[n]*dt)*gpin[n];gdy[n]=(gdy[n]+gvy[n]*dt)*gpin[n];
     const L=Math.hypot(gdx[n],gdy[n]);if(L>60){gdx[n]*=60/L;gdy[n]*=60/L}
-    if(L<0.004&&Math.abs(gvx[n])+Math.abs(gvy[n])<0.004){gdx[n]=gdy[n]=gvx[n]=gvy[n]=0}} // settle exactly
+    if(L<0.004&&Math.abs(gvx[n])+Math.abs(gvy[n])<0.004){gdx[n]=gdy[n]=gvx[n]=gvy[n]=0}else any=true;
+    gridData[n*2]=gdx[n];gridData[n*2+1]=gdy[n]}
 
-  // tiles: rest + bilinear grid offset (identical at shared corners, so no cracks)
-  for(let k=0;k<NT;k++){
-    const o=k*8,a4=k*4,s=st[k];
-    if(s===1){ // flying
-      const f=k*16,age=now-tA[k];
-      if(age>fly[f+7]){st[k]=2;for(let j=0;j<4;j++)alpha[a4+j]=0;continue}
-      wind(fly[f],fly[f+1],t);
-      fly[f+2]+=(WX*1.2-fly[f+2])*0.9*dt+Math.sin(age*3+k)*25*dt;
-      fly[f+3]+=(WY*1.2-fly[f+3])*0.9*dt-30*dt;
-      fly[f]+=fly[f+2]*dt;fly[f+1]+=fly[f+3]*dt;
-      fly[f+5]*=Math.exp(-dt*0.5);fly[f+4]+=(fly[f+5]+Math.sin(age*2.3+k)*0.8)*dt;
-      const cr=Math.cos(fly[f+4]),sr=Math.sin(fly[f+4]),al=Math.max(0,Math.min(1,(fly[f+7]-age)/1.3));
-      for(let j=0;j<4;j++){const rx=fly[f+8+j*2],ry=fly[f+9+j*2];pos[o+j*2]=fly[f]+rx*cr-ry*sr;pos[o+j*2+1]=fly[f+1]+rx*sr+ry*cr;alpha[a4+j]=al}
-      continue;
+  if(active){
+    for(let t=0;t<NTILE;t++){const s=st[t];if(!s)continue;
+      const a=t*4,b=(TROWS*128+t)*4,f=t*7;
+      if(s===1){const age=now-tA[t];
+        if(age>fl[f+6]){st[t]=2;tileData[b+1]=0;continue}
+        wind(fl[f],fl[f+1]);
+        fl[f+2]+=(WX*1.2-fl[f+2])*0.9*dt+Math.sin(age*3+t)*25*dt;
+        fl[f+3]+=(WY*1.2-fl[f+3])*0.9*dt-30*dt;
+        fl[f]+=fl[f+2]*dt;fl[f+1]+=fl[f+3]*dt;fl[f+5]*=Math.exp(-dt*0.5);fl[f+4]+=(fl[f+5]+Math.sin(age*2.3+t)*0.8)*dt;
+        tileData[a]=fl[f];tileData[a+1]=fl[f+1];tileData[a+2]=fl[f+4];tileData[a+3]=1;
+        tileData[b]=1;tileData[b+1]=Math.max(0,Math.min(1,(fl[f+6]-age)/1.3));
+      }else if(s===2){if(now>=tB[t]){st[t]=3;tA[t]=now;tileData[a+3]=0}}
+      else{let g=(now-tA[t])/1.4;if(g>=1){g=1;st[t]=0;active--}g=g*g*(3-2*g);tileData[b]=g;tileData[b+1]=g}
     }
-    if(s===2){if(now<tB[k]){continue}st[k]=3;tA[k]=now}
-    let sc=1,al=1;
-    if(s===3){let g=(now-tA[k])/1.4;if(g>=1){g=1;st[k]=0}sc=g*g*(3-2*g);al=sc}
-    let cx=0,cy=0;
-    for(let j=0;j<4;j++){
-      const X=rest[o+j*2],Y=rest[o+j*2+1],gx=X/GS,gy=Y/GS,i0=gx|0,j0=gy|0,fx=gx-i0,fy=gy-j0,n=j0*GX+i0;
-      const i1=i0<GX-1?1:0,j1=j0<GY-1?GX:0;
-      const dx=(gdx[n]*(1-fx)+gdx[n+i1]*fx)*(1-fy)+(gdx[n+j1]*(1-fx)+gdx[n+j1+i1]*fx)*fy;
-      const dy=(gdy[n]*(1-fx)+gdy[n+i1]*fx)*(1-fy)+(gdy[n+j1]*(1-fx)+gdy[n+j1+i1]*fx)*fy;
-      pos[o+j*2]=X+dx;pos[o+j*2+1]=Y+dy;cx+=X+dx;cy+=Y+dy;alpha[a4+j]=al;
-    }
-    if(sc<1){cx/=4;cy/=4;for(let j=0;j<4;j++){pos[o+j*2]=cx+(pos[o+j*2]-cx)*sc;pos[o+j*2+1]=cy+(pos[o+j*2+1]-cy)*sc}}
   }
   simMs=simMs*0.95+(performance.now()-s0)*0.05;
-
-  gl.viewport(0,0,cv.width,cv.height);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
-  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-  gl.useProgram(prog);gl.uniform2f(uRes,W,H);gl.uniform3f(uXf,1,0,0);
-  gl.bindVertexArray(vao);
-  gl.bindBuffer(gl.ARRAY_BUFFER,bPos);gl.bufferSubData(gl.ARRAY_BUFFER,0,pos);
-  gl.bindBuffer(gl.ARRAY_BUFFER,bA);gl.bufferSubData(gl.ARRAY_BUFFER,0,alpha);
-  gl.drawElements(gl.TRIANGLES,NT*6,gl.UNSIGNED_INT,0);
-  gl.bindVertexArray(null);
+  if(any||active||moving||dirty){moving=any;if(dirty)dirty--;render()}   // still picture: nothing to redraw
   requestAnimationFrame(frame);
+}
+function render(){
+  gl.bindTexture(gl.TEXTURE_2D,texGrid);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,GX,GY,gl.RG,gl.FLOAT,gridData);
+  gl.bindTexture(gl.TEXTURE_2D,texTile);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,128,TROWS*2,gl.RGBA,gl.FLOAT,tileData);
+  gl.viewport(0,0,W,H);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+  gl.useProgram(prog);
+  gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texGrid);gl.uniform1i(U.uGrid,0);
+  gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,texTile);gl.uniform1i(U.uTile,1);
+  gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,texInk);gl.uniform1i(U.uInk,2);
+  gl.uniform2f(U.uRes,W,H);gl.uniform1f(U.uK,K);
+  gl.bindVertexArray(vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,NS);
+  gl.bindVertexArray(null);gl.activeTexture(gl.TEXTURE0);
 }
 requestAnimationFrame(frame);
 
-window.__dand={NT,get fps(){return fps},get simMs(){return simMs},blow,
-  get maxBend(){let b=0;for(let n=0;n<NG;n++)b=Math.max(b,Math.hypot(gdx[n],gdy[n]));return b},
-  // pixel test: rest frame vs. source bytes
-  diff(){const n=IW*IH*4,out=new Uint8Array(n);gl.readPixels(0,H-IH,IW,IH,gl.RGBA,gl.UNSIGNED_BYTE,out);
-    // composite the transparent result over white and compare with the source
-    let bad=0,max=0,inkBad=0;for(let y=0;y<IH;y++)for(let x=0;x<IW;x++){const a=((IH-1-y)*IW+x)*4,b=(y*IW+x)*4,k=255-out[a+3];let diff=0;for(let c=0;c<3;c++){const d=Math.abs(out[a+c]+k-src[b+c]);if(d>diff)diff=d}if(diff){bad++;max=Math.max(max,diff);if(255-Math.min(src[b],src[b+1],src[b+2])>NOISE)inkBad++}}
-    return {pixels:IW*IH,differ:bad,maxChannelDiff:max,differInInk:inkBad,noiseSpecksCleared:cleared}}};
+// test hook: copy a small part of the real screen buffer, shown enlarged with hard pixel edges
+function peek(cx,cy,w,h,z){render();const o=new Uint8Array(w*h*4);gl.readPixels(cx,H-cy-h,w,h,gl.RGBA,gl.UNSIGNED_BYTE,o);
+  const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d'),id=x.createImageData(w,h);
+  const bg=[245,239,228];for(let y=0;y<h;y++)for(let i=0;i<w;i++){const a=((h-1-y)*w+i)*4,b=(y*w+i)*4,k=255-o[a+3];for(let q=0;q<3;q++)id.data[b+q]=o[a+q]+bg[q]*k/255;id.data[b+3]=255}
+  x.putImageData(id,0,0);let v=document.getElementById('peek');if(!v){v=document.createElement('img');v.id='peek';document.body.appendChild(v)}
+  v.src=c.toDataURL();v.style.cssText=`position:fixed;right:0;top:0;width:${w*z}px;height:${h*z}px;image-rendering:pixelated;z-index:9;border:1px solid #000`}
+window.__dand={peek,segments:NS,get K(){return K},get fps(){return fps},get simMs(){return simMs},blow};
 })();
 </script>
 </body>
