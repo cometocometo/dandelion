@@ -7,11 +7,13 @@
 <meta name="claude:search" content="An animated landing page built from a scanned radial network poster: thousands of fine coloured branches spreading from one hub like a dandelion seed head, shown at full screen height with fine hairlines. Moving the mouse bends the drawing like wind, and a click blows pieces of the artwork away before they grow back. Shown on a warm paper-coloured page.">
 <style>
   :root{--bg:#f5efe4;--fg:#24231f;--muted:#8a857a;--accent:#0d7a72}  /* warm paper, dark ink text */
-  html,body{margin:0;height:100%;background:var(--bg);overflow:hidden}
+  html,body{margin:0;height:100%;background:var(--bg);overflow:hidden;transition:background-color 30s linear}
   canvas{position:fixed;left:0;top:0;width:100vw;height:100vh;display:block;cursor:crosshair;touch-action:none}
   .t{position:fixed;right:34px;top:30px;margin:0;text-align:right;font:600 12px/1.4 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:.34em;text-transform:uppercase;color:var(--fg);pointer-events:none;user-select:none}
   .t span{display:block;margin-top:6px;font-weight:400;letter-spacing:.18em;color:var(--muted);text-transform:lowercase}
-  .tag{position:fixed;left:0;top:0;padding:8px 12px;background:rgba(245,239,228,.88);font:600 11px/1.4 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:.3em;text-transform:uppercase;color:var(--fg);pointer-events:none;user-select:none;white-space:nowrap;opacity:0;transition:opacity .5s}
+  .tag{position:fixed;left:0;top:0;padding:8px 12px;background:color-mix(in srgb,var(--bg) 88%,transparent);font:600 11px/1.4 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:.3em;text-transform:uppercase;color:var(--fg);pointer-events:none;user-select:none;white-space:nowrap;opacity:0;transition:opacity .5s}
+  .snd{position:fixed;right:30px;bottom:24px;padding:6px 4px;background:none;border:0;font:11px/1 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:.18em;color:var(--muted);cursor:pointer;opacity:.75;transition:opacity .3s,color .3s}
+  .snd:hover,.snd[aria-pressed="true"]{opacity:1;color:var(--fg)}
   .tag span{display:block;margin-top:4px;font-weight:400;letter-spacing:.16em;color:var(--muted);text-transform:lowercase}
 </style>
 </head>
@@ -19,6 +21,7 @@
 <canvas id="c"></canvas>
 <h1 class="t">Design Solution<span>an archive, re-grown</span></h1>
 <div class="tag" id="tag"></div>
+<button class="snd" id="snd" aria-pressed="false">sound off</button>
 <script>
 (async () => {
 'use strict';
@@ -151,6 +154,26 @@ const jt0=new Float32Array(NJ),jdur=new Float32Array(NJ);let DMAX=0;
   jt0[j]=cont?ready:Math.max(ready,bS[j]);
   DMAX=Math.max(DMAX,jt0[j]+jdur[j])}}
 const GROW=QS.has('grow')?+QS.get('grow'):16;
+// a lost piece regrows the same way: its branches use their grow-in times, counted from the piece's base
+const subEnd=new Float32Array(NJ);for(let j=0;j<NJ;j++)subEnd[j]=jt0[j]+jdur[j];for(let j=NJ-1;j>=0;j--)if(jpar[j]>=0&&subEnd[j]>subEnd[jpar[j]])subEnd[jpar[j]]=subEnd[j];
+const rgRate=new Float32Array(NJ),rgOf=new Int32Array(NJ).fill(-1),rgQ=new Map();
+// Regrowth is as random as life: a lost piece may come back whole, come back short and thin like grass,
+// or not come back at all. Its new shape is kept: gS scales each hinge's branch, aS its ink, srx/sry/sAc the
+// rest pose and the ink it ends up with. rgCap is how far the regrowth goes (1 = whole).
+const gS=new Float32Array(NJ).fill(1),aS=new Float32Array(NJ).fill(1),sAc=new Float32Array(NJ).fill(1),srx=Float32Array.from(jrx),sry=Float32Array.from(jry),rgCap=new Float32Array(NJ).fill(1);
+const rgWait=Float32Array.from({length:NJ},()=>Math.pow(Math.random(),1.5)*14);   // each piece waits its own time before it starts again
+const bigKid=new Int32Array(NJ).fill(-1),brF=new Float32Array(NJ);for(let j=0;j<NJ;j++){const p=jpar[j];if(p>=0&&(bigKid[p]<0||jpx[j]>jpx[bigKid[p]]))bigKid[p]=j}
+const BUD=QS.has('bud')?+QS.get('bud'):90;   // an end this small (pixels) is a bud or a flower
+const RG_NONE=QS.has('rgnone')?+QS.get('rgnone'):0.2,RG_GRASS=QS.has('rggrass')?+QS.get('rggrass'):0.35;
+function subtree(r,fn){const inS=new Uint8Array(NJ);inS[r]=1;for(let j=r;j<NJ;j++){if(j>r&&!(jpar[j]>=0&&inS[jpar[j]]))continue;inS[j]=1;fn(j)}}
+function restPose(r){subtree(r,j=>{const p=jpar[j];if(p<0){srx[j]=jrx[j];sry[j]=jry[j];sAc[j]=aS[j];return}
+  srx[j]=srx[p]+gS[j]*(jrx[j]-jrx[p]);sry[j]=sry[p]+gS[j]*(jry[j]-jry[p]);sAc[j]=sAc[p]*aS[j]})}
+const ownPx=Float32Array.from(jpx);for(let j=0;j<NJ;j++)if(jpar[j]>=0)ownPx[jpar[j]]-=jpx[j];
+// pace a regrowing piece by its own drawing, so its branches keep appearing at a steady rate
+function regrowTable(r){const inS=new Uint8Array(NJ),te=[],w=[];inS[r]=1;let T=0;
+  for(let j=r;j<NJ;j++){if(j>r&&!(jpar[j]>=0&&inS[jpar[j]]))continue;inS[j]=1;te.push(jt0[j]+jdur[j]);w.push(ownPx[j]);T+=ownPx[j]}
+  const idx=te.map((_,k)=>k).sort((a,b)=>te[a]-te[b]),q=new Float32Array(33);let acc=0,n=1;q[0]=jt0[r];
+  for(const k of idx){acc+=w[k];while(n<=32&&acc>=T*n/32)q[n++]=te[k]}while(n<=32)q[n++]=subEnd[r];return q}
 // The clock is paced by how much of the drawing has finished growing, so new growth keeps appearing at a
 // steady rate from the first moment to the last (a few very slow branches do not stall the start).
 const QT=new Float32Array(257);{const own=Float32Array.from(jpx);for(let j=0;j<NJ;j++)if(jpar[j]>=0)own[jpar[j]]-=jpx[j];
@@ -175,7 +198,7 @@ const prog=program(`#version 300 es
 precision highp float; precision highp int;
 layout(location=0) in vec2 corner; layout(location=1) in uvec2 pr;
 uniform highp usampler2D uJOf; uniform highp sampler2D uJ; uniform highp sampler2D uJR; uniform highp sampler2D uTile; uniform highp sampler2D uInk;
-uniform vec2 uRes; uniform float uK; uniform float uW; const vec2 EXO=vec2(${EX}.,0.);
+uniform vec2 uRes; uniform float uK; uniform float uW; uniform vec2 uOff; const vec2 EXO=vec2(${EX}.,0.);
 const int TW=${TW}, TS=${TS}, TROWS=${TROWS}, IW=${IW}, JTW=${JTW};
 // a pixel moves with its joint: turned by the joint's total angle about the joint's rest point
 vec2 bend(vec2 p,ivec2 q,vec2 c,out vec2 dc,out float ja){ int j=int(texelFetch(uJOf,q,0).r); ivec2 jc=ivec2(j%JTW,j/JTW);
@@ -191,7 +214,7 @@ void main(){
   ivec2 qa=ivec2(int(pr.x)%IW,int(pr.x)/IW), qb=ivec2(int(pr.y)%IW,int(pr.y)/IW);
   vec2 pa=vec2(qa)+.5, pb=vec2(qb)+.5; vec2 mid=(pa+pb)*.5;
   int t=int(mid.y)/TS*TW+int(mid.x)/TS; float al;
-  vec2 a=(place(pa,qa,t,al)-EXO)*uK, b=(place(pb,qa,t,al)-EXO)*uK;
+  vec2 a=(place(pa,qa,t,al)-EXO-uOff)*uK, b=(place(pb,qa,t,al)-EXO-uOff)*uK;
   vec2 d=b-a; float l=length(d); vec2 dir=l>1e-4?d/l:vec2(1.,0.); vec2 n=vec2(-dir.y,dir.x);
   float h=uW*.5+1.;
   vec2 p=mix(a,b,corner.x)+dir*(corner.x*2.-1.)*uW*.5+n*corner.y*h;
@@ -200,7 +223,7 @@ void main(){
 `#version 300 es
 precision highp float; in vec4 vC; in float vS; in float vH; out vec4 o;
 void main(){ float a=clamp(vH+.5-abs(vS),0.,1.)*min(1.,vH*2.); if(a*vC.a<.003)discard; o=vC*a; }`);
-const U={};for(const n of ['uJOf','uJ','uJR','uTile','uInk','uRes','uK','uW'])U[n]=gl.getUniformLocation(prog,n);
+const U={};for(const n of ['uJOf','uJ','uJR','uTile','uInk','uRes','uK','uW','uOff'])U[n]=gl.getUniformLocation(prog,n);
 const vao=gl.createVertexArray();gl.bindVertexArray(vao);
 const bCorner=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bCorner);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,-1,0,1,1,-1,1,1]),gl.STATIC_DRAW);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
@@ -222,6 +245,69 @@ const texTile=tex(gl.RGBA32F,gl.RGBA,gl.FLOAT,128,TROWS*2,tileData);
 let W,H,DPR,K,dirty=2;
 function resize(){DPR=devicePixelRatio||1;W=Math.round(innerWidth*DPR);H=Math.round(innerHeight*DPR);cv.width=W;cv.height=H;K=H/IH;dirty=2}
 resize();addEventListener('resize',resize);addEventListener('visibilitychange',()=>{dirty=2});
+
+// ================= small dandelions =================
+// The drawing is rendered once into a round picture, together with a second picture that holds, for
+// every pixel, when its branch finishes growing in. A small dandelion then grows branch by branch,
+// like the big one, by showing each pixel once its time has come.
+const SPR=512,SR=330,SX0=HUB.x-SR,SY0=HUB.y-SR,SK=SPR/(2*SR);
+const jp=new Float32Array(NJ);for(let j=0;j<NJ;j++){const te=jt0[j]+jdur[j];let lo=0,hi=256;while(hi-lo>1){const md=(lo+hi)>>1;if(QT[md]<te)lo=md;else hi=md}jp[j]=hi/256}
+const tink=new Uint8Array(NP*4);for(let i=0;i<NP;i++){const a=ink[i*4+3];if(!a)continue;tink[i*4]=Math.round(jp[jOf[i]]*a);tink[i*4+3]=a}
+const texTInk=tex(gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,IW,IH,tink);
+function sprite(inkTex){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,SPR,SPR,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  const fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);
+  drawArt(SPR,SPR,SK,SX0-EX,SY0,inkTex);gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);
+  gl.bindTexture(gl.TEXTURE_2D,t);gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t}
+const texSC=sprite(texInk),texST=sprite(texTInk);
+const mprog=program(`#version 300 es
+precision highp float; layout(location=0) in vec2 corner; uniform mat3 uT; uniform vec2 uRes; out vec2 vUV;
+void main(){ vec2 u=vec2(corner.x,(corner.y+1.)*.5); vUV=u; vec2 p=(uT*vec3(u,1.)).xy; vec2 c=p/uRes*2.-1.; gl_Position=vec4(c.x,-c.y,0.,1.); }`,
+`#version 300 es
+precision highp float; in vec2 vUV; uniform sampler2D uC; uniform sampler2D uTm; uniform float uG; uniform float uA; uniform int uMode; uniform vec4 uCol; out vec4 o;
+void main(){
+  if(uMode==1){ float e=1.-abs(vUV.y*2.-1.); o=uCol*uA*clamp(e*2.5,0.,1.); return; }   // the stalk
+  vec2 uv=vec2(vUV.x,1.-vUV.y); vec4 c=texture(uC,uv); vec4 t=texture(uTm,uv); float p=t.a>.004?t.r/t.a:1.;
+  float vis=clamp((uG-p)/.05+1.,0.,1.); float m=smoothstep(1.,.78,length(vUV-.5)*2.);
+  o=c*vis*m*uA; }`);
+const MU={};for(const n of ['uT','uRes','uC','uTm','uG','uA','uMode','uCol'])MU[n]=gl.getUniformLocation(mprog,n);
+const vaoM=gl.createVertexArray();gl.bindVertexArray(vaoM);gl.bindBuffer(gl.ARRAY_BUFFER,bCorner);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.bindVertexArray(null);
+const minis=[],landers=new Map(),MAXM=6,LANDP=QS.has('land')?+QS.get('land'):0.2,MGROW=10;
+// where a seed may land: the empty paper right of the drawing, near the bottom (CSS px)
+function pickLanding(){const xr=(IW-EX)*K/DPR+40,xl=innerWidth-40;if(xl-xr<120)return null;
+  // each small dandelion keeps its own space: its head may not touch another head (grown or still on the way)
+  const others=minis.filter(q=>!q.fade).concat([...landers.values()]);
+  for(let tries=0;tries<24;tries++){
+    let R=40+Math.random()*35;const y=innerHeight-18-Math.random()*innerHeight*0.22;let L=R*(1.4+Math.random()*0.9);
+    if(y-L-R<120){const f=(y-120)/(L+R);if(f<0.5)continue;R*=f;L*=f}
+    const x=xr+R+Math.random()*Math.max(0,xl-xr-2*R);
+    if(others.every(o=>Math.hypot(x-o.x,(y-L)-(o.y-o.L))>(R+o.R)*1.05))return {x,y,R,L}}
+  return null}
+function spawnMini(s,now){if(minis.length>=MAXM){const o=minis.find(q=>!q.fade);if(o)o.fade=now}
+  minis.push({x:s.x,y:s.y,R:s.R,L:s.L,t0:now,th:0,tv:0,fade:0,k:7+Math.random()*5})}
+function stepMinis(now,dt){let busy=false;
+  for(let i=minis.length-1;i>=0;i--){const q=minis[i],g=(now-q.t0)/MGROW;
+    const hx=(q.x+Math.sin(q.th)*q.L)*DPR/K+EX,hy=(q.y-Math.cos(q.th)*q.L)*DPR/K;wind(hx,hy);
+    q.tv+=(WX*0.0012*q.k-q.k*q.th-2*0.15*Math.sqrt(q.k)*q.tv)*dt;q.th+=q.tv*dt;if(q.th>0.5)q.th=0.5;else if(q.th<-0.5)q.th=-0.5;
+    if(Math.abs(q.th)<1e-4&&Math.abs(q.tv)<1e-3){q.th=0;q.tv=0}else busy=true;
+    if(g<1.1)busy=true;
+    if(q.fade){busy=true;if(now-q.fade>2.5)minis.splice(i,1)}}
+  return busy}
+function drawMinis(){if(!minis.length)return;const now=performance.now()/1000;
+  gl.viewport(0,0,W,H);gl.useProgram(mprog);gl.bindVertexArray(vaoM);gl.uniform2f(MU.uRes,W,H);
+  gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,texSC);gl.uniform1i(MU.uC,5);
+  gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,texST);gl.uniform1i(MU.uTm,6);
+  for(const q of minis){const g=(now-q.t0)/MGROW,gs=Math.min(1,Math.max(0,g/0.22)),gh=Math.min(1.05,Math.max(0,(g-0.18)/0.82));
+    const a=q.fade?Math.max(0,1-(now-q.fade)/2.5):1,bx=q.x*DPR,by=q.y*DPR,L=q.L*DPR*gs,R=q.R*DPR,c=Math.cos(q.th),sn=Math.sin(q.th);
+    const hx=bx+sn*L,hy=by-c*L,w=1.3*DPR;
+    // stalk: a thin green line from the ground to the head
+    gl.uniform1i(MU.uMode,1);gl.uniform1f(MU.uA,a);gl.uniform4f(MU.uCol,0.25,0.45,0.28,0.85);
+    gl.uniformMatrix3fv(MU.uT,false,[hx-bx,hy-by,0, c*w,sn*w,0, bx-c*w/2,by-sn*w/2,1]);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    if(gh>0){const ex=[c*2*R,sn*2*R],ey=[-sn*2*R,c*2*R];
+      gl.uniform1i(MU.uMode,0);gl.uniform1f(MU.uG,gh);
+      gl.uniformMatrix3fv(MU.uT,false,[ex[0],ex[1],0, ey[0],ey[1],0, hx-(ex[0]+ey[0])/2,hy-(ex[1]+ey[1])/2,1]);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}}
+  gl.bindVertexArray(null);gl.activeTexture(gl.TEXTURE0)}
 
 // ================= wind =================
 const m={x:-1e4,y:-1e4,vx:0,vy:0,last:0,in:false};let lastMove=0;
@@ -270,7 +356,7 @@ function blow(cx,cy){
   const dl=Math.hypot(dx,dy);dx/=dl;dy/=dl;
   gusts.push({x:cx-dx*90,y:cy-dy*90,dx,dy,a:300+lv*120,sp:BS,life:0});
   for(let j=0;j<NJ;j++){
-    const p=jpar[j];if(jst[j]||jpx[j]>LIM||(p>=0&&jpx[p]<=LIM))continue;   // a piece: the largest end that is still small enough
+    const p=jpar[j];if(jst[j]||sAc[j]<0.5||jpx[j]>LIM||(p>=0&&jpx[p]<=LIM))continue;   // a piece: the largest end that is still small enough
     const ex=jd[j*4]-cx,ey=jd[j*4+1]-cy,d=Math.hypot(ex,ey);
     if(d>RB||Math.random()>P*(1-d/RB))continue;
     if(Math.hypot(jrx[j]-HUB.x,jry[j]-HUB.y)<40)continue;   // the hub holds
@@ -319,11 +405,34 @@ function idleLife(now){
   const cx=HUB.x+(Math.random()-.3)*520,cy=HUB.y+(Math.random()-.5)*900;
   gusts.push({x:cx-dx*160,y:cy-dy*160,dx,dy,a:140+Math.random()*120,sp:150+Math.random()*80,life:0});
   if(Math.random()<(QS.has('sp')?+QS.get('sp'):0.45)){   // one small seed lets go as the puff passes
-    const LIM=220,c=[];for(let j=0;j<NJ;j++){const p=jpar[j];if(jst[j]||jpx[j]>LIM||jpx[j]<15||(p>=0&&jpx[p]<=LIM))continue;
+    const LIM=220,c=[];for(let j=0;j<NJ;j++){const p=jpar[j];if(jst[j]||sAc[j]<0.5||jpx[j]>LIM||jpx[j]<15||(p>=0&&jpx[p]<=LIM))continue;
       if(Math.hypot(jrx[j]-cx,jry[j]-cy)<80&&Math.hypot(jrx[j]-HUB.x,jry[j]-HUB.y)>40)c.push(j)}
     if(c.length){const j=c[(Math.random()*c.length)|0];let up=false;for(let q=jpar[j];q>=0;q=jpar[q])if(jst[q]){up=true;break}
       if(!up){const f=j*10;jst[j]=4;jt[j]=now+0.5+Math.random()*0.6;jf[f+7]=dx;jf[f+8]=dy;jf[f+9]=30+Math.random()*30;flying++}}}
 }
+
+// ================= paper tone by time of day =================
+// The paper takes a slightly different tone through the day: cool in the morning, warm in the
+// evening, a little dimmer at night. The change is slow and small; the drawing itself never changes.
+const TONES=[[0,[232,223,208]],[5,[235,227,212]],[7.5,[243,239,230]],[12,[245,239,228]],[16.5,[245,236,222]],[19.5,[242,227,205]],[22,[236,226,210]],[24,[232,223,208]]];
+function paperTone(){const d=new Date(),h=QS.has('hour')?+QS.get('hour'):d.getHours()+d.getMinutes()/60;
+  let i=0;while(i<TONES.length-2&&h>=TONES[i+1][0])i++;const [h0,c0]=TONES[i],[h1,c1]=TONES[i+1],f=(h-h0)/(h1-h0);
+  const c=c0.map((v,k)=>Math.round(v+(c1[k]-v)*f));document.documentElement.style.setProperty('--bg',`rgb(${c[0]},${c[1]},${c[2]})`)}
+document.body.style.transition='none';paperTone();requestAnimationFrame(()=>{document.body.style.transition=''});setInterval(paperTone,60000);
+
+// ================= sound =================
+// Off until asked for. A soft wind made from filtered noise; it rises with the pointer's speed over the
+// dandelion and with each breeze, and almost fades away when all is still.
+const sndBtn=document.getElementById('snd');let actx=null,sGain=null,sFilt=null,sndOn=false;
+function startSound(){actx=new (window.AudioContext||window.webkitAudioContext)();const n=actx.sampleRate*3,b=actx.createBuffer(1,n,actx.sampleRate),d=b.getChannelData(0);
+  let last=0;for(let i=0;i<n;i++){last=(last+0.02*(Math.random()*2-1))/1.02;d[i]=last*3.5}   // soft "brown" noise
+  const src=actx.createBufferSource();src.buffer=b;src.loop=true;sFilt=actx.createBiquadFilter();sFilt.type='bandpass';sFilt.Q.value=0.7;sFilt.frequency.value=400;
+  sGain=actx.createGain();sGain.gain.value=0;src.connect(sFilt).connect(sGain).connect(actx.destination);src.start()}
+sndBtn.addEventListener('click',()=>{sndOn=!sndOn;if(sndOn&&!actx)startSound();if(actx)(sndOn?actx.resume():actx.suspend());
+  sndBtn.textContent=sndOn?'sound on':'sound off';sndBtn.setAttribute('aria-pressed',sndOn)});
+document.addEventListener('visibilitychange',()=>{if(actx&&sndOn)(document.hidden?actx.suspend():actx.resume())});
+function stepSound(){if(!sndOn||!actx)return;let lvl=(m.in?Math.hypot(m.vx,m.vy)/1400:0);for(const g of gusts)lvl+=g.a/700;lvl=Math.min(1,lvl);
+  const t=actx.currentTime;sGain.gain.setTargetAtTime(0.012+0.2*lvl,t,0.3);sFilt.frequency.setTargetAtTime(320+900*lvl,t,0.3)}
 
 // ================= frame =================
 let prev=performance.now()/1000,fpsN=0,fpsT=prev,fps=0,simMs=0,moving=false,awake=false;
@@ -332,34 +441,55 @@ function frame(){
   fpsN++;if(now-fpsT>1){fps=fpsN/(now-fpsT);fpsN=0;fpsT=now}
   const s0=performance.now();
   if(now-lastMove>0.05){const k=Math.exp(-dt*9);m.vx*=k;m.vy*=k}
-  idleLife(now);
+  idleLife(now);stepSound();
   for(let i=gusts.length-1;i>=0;i--){const g=gusts[i];g.x+=g.dx*g.sp*dt;g.y+=g.dy*g.sp*dt;g.life+=dt;g.a*=Math.exp(-dt*0.7);if(g.a<12||g.life>4)gusts.splice(i,1)}
 
   // joints, parents first: place each joint on its parent's turned branch, then let the wind turn it
   let any=false;const windy=Math.abs(m.vx)+Math.abs(m.vy)>1||gusts.length>0;
   if(intro){if(introT0<0)introT0=now;const u=Math.min(1,(now-introT0)/GROW);{const x=u*256,i=Math.min(255,x|0);front=QT[i]+(QT[i+1]-QT[i])*(x-i)}if(u>=1)intro=false;any=true}
   if(windy||awake||flying||intro||any){
-    for(let j=0;j<NJ;j++){const p=jpar[j],o=j*4,ds=jst[j];
+    for(let j=0;j<NJ;j++){const p=jpar[j],o=j*4,ds=jst[j];rgOf[j]=ds===3?j:p>=0?rgOf[p]:-1;   // the regrowing piece this hinge belongs to
       let own=1;
-      if(ds){any=true;const f=j*10;
+      if(ds){if(ds!==5)any=true;const f=j*10;
         if(ds===4&&now>=jt[j]){jst[j]=1;jt[j]=now;jf[f]=jd[o];jf[f+1]=jd[o+1];jf[f+4]=jd[o+2];   // let go from where it is
+          if(landers.size<2&&jpx[j]<400&&Math.random()<LANDP){const s=pickLanding();if(s)landers.set(j,s)}
           jf[f+2]=jf[f+7]*jf[f+9]*0.3;jf[f+3]=jf[f+8]*jf[f+9]*0.3-4;jf[f+5]=(Math.random()-.5)*0.8;jf[f+6]=7+Math.random()*5}
         else if(ds===1){const age=now-jt[j];
-          if(age>jf[f+6]){jst[j]=2;jt[j]=now+2+Math.random()*4;jo[j]=jv[j]=0;own=0}   // gone: hidden at home until it regrows
+          const ls=landers.get(j);
+          if(ls){const tx=ls.x*DPR/K+EX,ty=ls.y*DPR/K,ex=tx-jf[f],ey=ty-jf[f+1],d=Math.hypot(ex,ey);   // drifting down to its landing spot
+            if(d<6||age>40){landers.delete(j);jst[j]=2;jt[j]=now+2+Math.random()*4;jo[j]=jv[j]=0;own=0;if(d<6)spawnMini(ls,now)}
+            else{const sp=Math.min(70,25+d*0.25);jf[f+2]+=(ex/d*sp-jf[f+2])*1.1*dt;jf[f+3]+=(ey/d*sp+Math.sin(age*1.3+j)*12-jf[f+3])*1.1*dt;
+              jf[f]+=jf[f+2]*dt;jf[f+1]+=jf[f+3]*dt;jf[f+4]+=(jf[f+5]+Math.sin(age*0.9+j)*0.25)*dt;
+              jd[o]=jf[f];jd[o+1]=jf[f+1];jd[o+2]=jf[f+4];jd[o+3]=Math.min(1,d/50+0.3);jmv[j]=1;continue}}
+          else if(age>jf[f+6]){jst[j]=2;jt[j]=now+2+Math.random()*4;jo[j]=jv[j]=0;own=0}   // gone: hidden at home until it regrows
           else{wind(jf[f],jf[f+1]);   // float: ease into its own drift, carried by the air, rising and swaying a little
             const sw=Math.sin(age*1.1+j*0.37)*14,ease=Math.min(1,age/2.5),sp=jf[f+9];
             const gx=jf[f+7]*sp*ease-jf[f+8]*sw+WX*0.25,gy=jf[f+8]*sp*ease+jf[f+7]*sw-6+WY*0.25;
             jf[f+2]+=(gx-jf[f+2])*0.8*dt;jf[f+3]+=(gy-jf[f+3])*0.8*dt;jf[f]+=jf[f+2]*dt;jf[f+1]+=jf[f+3]*dt;
             jf[f+4]+=(jf[f+5]+Math.sin(age*0.9+j)*0.25)*dt;
             jd[o]=jf[f];jd[o+1]=jf[f+1];jd[o+2]=jf[f+4];jd[o+3]=Math.max(0,Math.min(1,(jf[f+6]-age)/3));jmv[j]=1;continue}}
-        else if(ds===2){if(now>=jt[j]&&now-lastClick>=5){jst[j]=3;jt[j]=now}own=0}
-        else if(ds===3){let g=(now-jt[j])/1.5;if(g>=1){g=1;jst[j]=0;flying--}own=g*g*(3-2*g)}
+        else if(ds===2){if(now>=jt[j]&&now-lastClick>=5+rgWait[j]){const u=Math.random();
+            if(u<RG_NONE&&jpx[j]<=800){jst[j]=5;flying--;own=0}   // this one does not come back (big limbs always do, in some form)
+            else{jst[j]=3;jt[j]=now;rgOf[j]=j;subtree(j,q=>{gS[q]=1;aS[q]=1});
+              const bud=Math.random()<0.25?0:Math.random();   // how many buds and flowers come back: from none to all
+              subtree(j,q=>{if(q!==j&&jpx[q]<=BUD&&jpx[jpar[q]]>BUD&&Math.random()>bud){gS[q]=0;aS[q]=0}});
+              // how tall it grows, and how long each side branch, are its own: the main stem follows its parent, side branches pick anew
+              subtree(j,q=>{const p=jpar[q];const f=q===j?0.5+Math.random()*0.75:bigKid[p]===q?brF[p]:Math.min(1.5,Math.max(0.3,brF[p]*(0.55+Math.random()*0.8)));brF[q]=f;gS[q]*=f});
+              rgCap[j]=u<RG_NONE+RG_GRASS?0.1+Math.random()*0.3:Math.random()<0.4?1:0.5+Math.random()*0.5;   // grass: only the first, short growth; others stop at a random point
+              rgRate[j]=(5+Math.random()*3+Math.min(3,Math.log10(1+jpx[j])))*(rgCap[j]<1?0.5+rgCap[j]:1)*(0.7+Math.random()*0.8);rgQ.set(j,regrowTable(j))}}
+          else own=0}
+        else if(ds===5){own=0;jd[o+3]=0;jmv[j]=0;continue}   // rgRate holds the regrow time (s)
+        else if(ds===3){if(now-jt[j]>=rgRate[j]){const Q=rgQ.get(j),c=rgCap[j],x=c*32,qi=Math.min(31,x|0),fr=Q[qi]+(Q[qi+1]-Q[qi])*(x-qi);
+            if(c<1)subtree(j,q=>{const g=Math.min(1,Math.max(0,(fr-jt0[q])/jdur[q]));gS[q]*=1-(1-g)*(1-g);aS[q]*=Math.min(1,g*3)});
+            restPose(j);rgQ.delete(j);jst[j]=0;flying--;rgOf[j]=p>=0?rgOf[p]:-1}}
         jmv[j]=1}
       let gE=1;if(intro){const g=Math.min(1,Math.max(0,(front-jt0[j])/jdur[j]));gE=1-(1-g)*(1-g);own*=Math.min(1,g*3)}
+      gE*=gS[j];own*=aS[j];
+      const rr=rgOf[j];if(rr>=0&&jst[rr]===3){const Q=rgQ.get(rr),x=Math.min(1,(now-jt[rr])/rgRate[rr])*32*rgCap[rr],qi=Math.min(31,x|0),fr=Q[qi]+(Q[qi+1]-Q[qi])*(x-qi),g=Math.min(1,Math.max(0,(fr-jt0[j])/jdur[j]));gE*=1-(1-g)*(1-g);own*=Math.min(1,g*3)}
       if(p<0){jd[o]=jrx[j];jd[o+1]=jry[j];jd[o+2]=0;jd[o+3]=own;jmv[j]=jst[j]?1:0;continue}   // a loose island: back in its place
       const po=p*4;
-      if(!intro&&!ds&&!jmv[p]&&jo[j]===0&&jv[j]===0){const nx=jrx[j],ny=jry[j];   // parent at rest, hinge at rest: skip the maths unless wind reaches it
-        if(!(windy&&(gusts.length||(nx-m.x)*(nx-m.x)+(ny-m.y)*(ny-m.y)<90000))){if(jmv[j]){jd[o]=nx;jd[o+1]=ny;jd[o+2]=0;jd[o+3]=1;jmv[j]=0}continue}}
+      if(!intro&&!ds&&!jmv[p]&&jo[j]===0&&jv[j]===0){const nx=srx[j],ny=sry[j];   // parent at rest, hinge at rest: skip the maths unless wind reaches it
+        if(!(windy&&(gusts.length||(nx-m.x)*(nx-m.x)+(ny-m.y)*(ny-m.y)<90000))){if(jmv[j]){jd[o]=nx;jd[o+1]=ny;jd[o+2]=0;jd[o+3]=sAc[j];jmv[j]=0}continue}}
       jmv[j]=1;const tp=jd[po+2],c=Math.cos(tp),s=Math.sin(tp),dx=jrx[j]-jrx[p],dy=jry[j]-jry[p];
       const ux=(c*dx-s*dy)*gE,uy=(s*dx+c*dy)*gE,x=jd[po]+ux,y=jd[po+1]+uy;jd[o]=x;jd[o+1]=y;
       let tq=0;if(windy&&(gusts.length||(x-m.x)*(x-m.x)+(y-m.y)*(y-m.y)<90000)){wind(x,y);const L=Math.hypot(dx,dy)||1;tq=((ux*WY-uy*WX)/L+FLUT*Math.hypot(WX,WY)*Math.sin(now*jw[j]+jph[j]))*jsz[j]*jk[j]}
@@ -369,24 +499,28 @@ function frame(){
       jo[j]=a;jv[j]=v;const T=tp+a;jd[o+2]=T>TMAX?TMAX:T<-TMAX?-TMAX:T;jd[o+3]=jd[po+3]*own;
     }
   }
-  if(awake&&!any){for(let j=0;j<NJ;j++){jd[j*4]=jrx[j];jd[j*4+1]=jry[j];jd[j*4+2]=0;jd[j*4+3]=1;jmv[j]=0}moving=true}   // settled: back to the exact drawing
+  if(awake&&!any){for(let j=0;j<NJ;j++){jd[j*4]=srx[j];jd[j*4+1]=sry[j];jd[j*4+2]=0;jd[j*4+3]=sAc[j];jmv[j]=0}moving=true}   // settled: back to the exact drawing
   awake=any;
 
   simMs=simMs*0.95+(performance.now()-s0)*0.05;
+  if(minis.length&&stepMinis(now,dt))any=true;
   if(any||moving||dirty){moving=any;if(dirty)dirty--;render()}   // still picture: nothing to redraw
   requestAnimationFrame(frame);
 }
 function render(){
   gl.bindTexture(gl.TEXTURE_2D,texJ);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,JTW,JTH,gl.RGBA,gl.FLOAT,jd);
-  gl.viewport(0,0,W,H);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+  drawArt(W,H,K,0,0,texInk);drawMinis();
+}
+function drawArt(w,h,k,ox,oy,inkTex){
+  gl.viewport(0,0,w,h);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
   gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
   gl.useProgram(prog);
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texJ);gl.uniform1i(U.uJ,0);
   gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_2D,texJR);gl.uniform1i(U.uJR,3);
   gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,texJOf);gl.uniform1i(U.uJOf,4);
   gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,texTile);gl.uniform1i(U.uTile,1);
-  gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,texInk);gl.uniform1i(U.uInk,2);
-  gl.uniform2f(U.uRes,W,H);gl.uniform1f(U.uK,K);gl.uniform1f(U.uW,LW==='auto'?Math.max(1,0.94*K):LW==='k'?K:+LW);
+  gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,inkTex);gl.uniform1i(U.uInk,2);
+  gl.uniform2f(U.uRes,w,h);gl.uniform1f(U.uK,k);gl.uniform2f(U.uOff,ox,oy);gl.uniform1f(U.uW,LW==='auto'?Math.max(1,0.94*k):LW==='k'?k:+LW);
   gl.bindVertexArray(vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,NS);
   gl.bindVertexArray(null);gl.activeTexture(gl.TEXTURE0);
 }
@@ -398,7 +532,7 @@ function peek(cx,cy,w,h,z){render();const o=new Uint8Array(w*h*4);gl.readPixels(
   const bg=[245,239,228];for(let y=0;y<h;y++)for(let i=0;i<w;i++){const a=((h-1-y)*w+i)*4,b=(y*w+i)*4,k=255-o[a+3];for(let q=0;q<3;q++)id.data[b+q]=o[a+q]+bg[q]*k/255;id.data[b+3]=255}
   x.putImageData(id,0,0);let v=document.getElementById('peek');if(!v){v=document.createElement('img');v.id='peek';document.body.appendChild(v)}
   v.src=c.toDataURL();v.style.cssText=`position:fixed;right:0;top:0;width:${w*z}px;height:${h*z}px;image-rendering:pixelated;z-index:9;border:1px solid #000`}
-window.__dand={peek,segments:NS,joints:NJ,worst(){let b=-1,d=0;for(let j=0;j<NJ;j++){const e=Math.hypot(jd[j*4]-jrx[j],jd[j*4+1]-jry[j]);if(e>d){d=e;b=j}}return{j:b,d,p:jpar[b],st:jst[b],px:jpx[b],w:jd[b*4+3],mv:jmv[b],awake,flying}},flashes(){let n=0;for(let j=0;j<NJ;j++)if(jst[j]===2&&jd[j*4+3]>0)n++;return n},growCurve(){const o=[];let tot=0;for(let j=0;j<NJ;j++)tot+=jpx[j]-(0);const own=new Float32Array(NJ);for(let j=0;j<NJ;j++)own[j]=jpx[j];for(let j=0;j<NJ;j++)if(jpar[j]>=0)own[jpar[j]]-=jpx[j];let T=0;for(let j=0;j<NJ;j++)T+=own[j];const sec=[0.25,0.5,1,2,3,4,6,8,10,12,14,16],done=[],started=[];for(const t of sec){const x=Math.min(1,t/GROW)*256,i=Math.min(255,x|0),f=QT[i]+(QT[i+1]-QT[i])*(x-i);let d=0,st=0;for(let j=0;j<NJ;j++){if(jt0[j]+jdur[j]<=f)d+=own[j];if(jt0[j]<=f)st+=own[j]}done.push(Math.round(100*d/T));started.push(Math.round(100*st/T))}return{sec,started,done}},stats(){const c=[0,0,0,0,0],px=[0,0,0,0,0];let big=0;for(let j=0;j<NJ;j++)if(jst[j]){c[jst[j]]++;px[jst[j]]+=jpx[j];big=Math.max(big,jpx[j])}return{count:c,pixels:px,biggest:big,flying}},get maxMove(){let d=0;for(let j=0;j<NJ;j++)d=Math.max(d,Math.hypot(jd[j*4]-jrx[j],jd[j*4+1]-jry[j]));return d},get maxAngle(){let a=0;for(let j=0;j<NJ;j++)a=Math.max(a,Math.abs(jo[j]));return a},links:LINKS,get K(){return K},get fps(){return fps},get simMs(){return simMs},blow};
+window.__dand={shape(){let none=0,short=0,hidden=0;for(let j=0;j<NJ;j++){if(jst[j]===5)none++;if(gS[j]>0&&gS[j]<0.99)short++;if(aS[j]===0&&jst[j]!==5)hidden++}return {none,short,hidden}},peek,segments:NS,joints:NJ,worst(){let b=-1,d=0;for(let j=0;j<NJ;j++){const e=Math.hypot(jd[j*4]-jrx[j],jd[j*4+1]-jry[j]);if(e>d){d=e;b=j}}return{j:b,d,p:jpar[b],st:jst[b],px:jpx[b],w:jd[b*4+3],mv:jmv[b],awake,flying}},flashes(){let n=0;for(let j=0;j<NJ;j++)if(jst[j]===2&&jd[j*4+3]>0)n++;return n},growCurve(){const o=[];let tot=0;for(let j=0;j<NJ;j++)tot+=jpx[j]-(0);const own=new Float32Array(NJ);for(let j=0;j<NJ;j++)own[j]=jpx[j];for(let j=0;j<NJ;j++)if(jpar[j]>=0)own[jpar[j]]-=jpx[j];let T=0;for(let j=0;j<NJ;j++)T+=own[j];const sec=[0.25,0.5,1,2,3,4,6,8,10,12,14,16],done=[],started=[];for(const t of sec){const x=Math.min(1,t/GROW)*256,i=Math.min(255,x|0),f=QT[i]+(QT[i+1]-QT[i])*(x-i);let d=0,st=0;for(let j=0;j<NJ;j++){if(jt0[j]+jdur[j]<=f)d+=own[j];if(jt0[j]<=f)st+=own[j]}done.push(Math.round(100*d/T));started.push(Math.round(100*st/T))}return{sec,started,done}},sound(){return actx?{gusts:gusts.map(g=>Math.round(g.a)),min:m.in,mv:Math.round(Math.hypot(m.vx,m.vy)),state:actx.state,on:sndOn,gain:+sGain.gain.value.toFixed(3),freq:Math.round(sFilt.frequency.value)}:null},regrowInfo(only){const out=[];const now=performance.now()/1000;for(let r=0;r<NJ;r++){if(jst[r]!==3||jpx[r]<150||(only!==undefined&&r!==only))continue;let n=0,full=0,vis=0;const inS=new Uint8Array(NJ);inS[r]=1;for(let j=r;j<NJ;j++){if(j>r&&!(jpar[j]>=0&&inS[jpar[j]]))continue;inS[j]=1;n++;const a=jd[j*4+3];if(a>0.99)full++;if(a>0.01)vis++}out.push({span:+(subEnd[r]-jt0[r]).toFixed(0),dur:+rgRate[r].toFixed(1),own:+(jt0[r]+jdur[r]-jt0[r]).toFixed(0),r,px:jpx[r],t:+(now-jt[r]).toFixed(1),visible:+(vis/n).toFixed(2),full:+(full/n).toFixed(2)})}return only!==undefined?out:out.slice(0,3)},stats(){const c=[0,0,0,0,0],px=[0,0,0,0,0];let big=0;for(let j=0;j<NJ;j++)if(jst[j]){c[jst[j]]++;px[jst[j]]+=jpx[j];big=Math.max(big,jpx[j])}return{count:c,pixels:px,biggest:big,flying}},get maxMove(){let d=0;for(let j=0;j<NJ;j++)d=Math.max(d,Math.hypot(jd[j*4]-jrx[j],jd[j*4+1]-jry[j]));return d},get maxAngle(){let a=0;for(let j=0;j<NJ;j++)a=Math.max(a,Math.abs(jo[j]));return a},links:LINKS,minis,get K(){return K},get fps(){return fps},get simMs(){return simMs},blow};
 })();
 </script>
 </body>
