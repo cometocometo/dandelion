@@ -395,7 +395,7 @@ function blow(cx,cy){
 // ================= flowers that link to work =================
 // A flower is the piece of the branch tree that holds every hinge near its centre. Hover shows the
 // project's name beside it; a click lets the flower drift off on the breeze, then opens the project.
-const LINKS=[{x:781,y:768,core:26,name:'Antikythera Mechanism',sub:'a working model of the ancient machine',url:'https://antikythera-cxi.pages.dev/'}];
+const LINKS=[];   // no links for now (owner, 2026-12-10)
 {
  // the flower: the largest piece of the tree that starts near the centre and stays within FR px of it
  for(const L of LINKS){const FR=100,md=new Float32Array(NJ);for(let j=0;j<NJ;j++)md[j]=Math.hypot(jrx[j]-L.x,jry[j]-L.y);
@@ -434,6 +434,106 @@ function idleLife(now){
     if(c.length){const j=c[(Math.random()*c.length)|0];let up=false;for(let q=jpar[j];q>=0;q=jpar[q])if(jst[q]){up=true;break}
       if(!up){const f=j*10;jst[j]=4;jt[j]=now+0.5+Math.random()*0.6;jf[f+7]=dx;jf[f+8]=dy;jf[f+9]=30+Math.random()*30;flying++}}}
 }
+
+// ================= light layer (test: ?fx=light) =================
+// Generative light over the drawing: a fan of very fine rays from the heart of the dandelion, each with
+// its own length, colour and slow breath, a slow sweep that wakes rays as it passes, and a few large soft
+// wedges of coloured light turning very slowly. Rays near the pointer wake up. All from formulas, no images.
+const FX=new URLSearchParams(location.search).get('fx')==='light';
+let fxDraw=()=>{};
+if(FX){
+  // Rays in clusters with dark gaps, in three depth tiers (2 = broad soft blooms, 1 = crisp rays, 0 = sparse
+  // white filaments). Each ray reads the drawing along its path: how much ink it crosses before the rim
+  // (light squeezes through the gaps in the lace) and the ink colour where it leaves the drawing.
+  let s0=7;const rnd=()=>{s0=(s0*16807)%2147483647;return s0/2147483647};
+  function probe(ang){let D=0,cr=0,cg=0,cb=0,cw=0;const dx=Math.cos(ang),dy=Math.sin(ang);
+    for(let r=80;r<820;r+=1.5){const x=Math.round(HUB.x+dx*r),y=Math.round(HUB.y+dy*r);if(x<0||y<0||x>=IW||y>=IH)break;
+      const i=(y*IW+x)*4,A=ink[i+3];if(!A)continue;D+=A/255;
+      if(r>300){const R=ink[i]/A,G=ink[i+1]/A,B=ink[i+2]/A,ch=Math.max(R,G,B)-Math.min(R,G,B),w=A/255*ch*ch;   // weight by chroma: the vivid inks lead
+        cr+=R*w;cg+=G*w;cb+=B*w;cw+=w}}
+    let c=cw>0?[cr/cw,cg/cw,cb/cw]:[.5,.9,.8];const l=(c[0]+c[1]+c[2])/3;c=c.map(v=>Math.min(1,Math.max(0,l+(v-l)*2.1)*1.3+0.05));   // richer, lighter
+    return {D,c}}
+  const rays=[];
+  const CL=[];for(let k=0;k<12;k++)CL.push({c:-2.5+k*0.44+(rnd()-.5)*0.12,w:0.03+rnd()*0.06,n:20+(rnd()*10|0)});
+  for(const cl of CL)for(let i=0;i<cl.n;i++){const ang=cl.c+(rnd()-.5)*2*cl.w,pr=probe(ang),u=rnd();
+    const len=u<0.6?260+rnd()*380:u<0.92?800+rnd()*1000:1900+rnd()*900;   // short around the rim, some long, a few far
+    const tier=rnd()<0.12?0:1,c=tier?pr.c:[.9,.97,1.];
+    rays.push({v:[ang,140+rnd()*220,len,tier?0.8+rnd()*0.6:0.6,c[0],c[1],c[2],rnd()*100,0,tier,0,0],D:pr.D})}
+  for(let i=0;i<16;i++){const ang=-2.6+rnd()*5.2,pr=probe(ang);   // broad soft blooms behind everything
+    rays.push({v:[ang,200+rnd()*200,1500+rnd()*1300,26+rnd()*40,pr.c[0],pr.c[1],pr.c[2],rnd()*100,0,2,0,0],D:pr.D})}
+  rays.push({v:[-0.42,120,2900,2.,.85,.97,1.,11.,0,0,0,0],D:0});rays.push({v:[0.33,160,2500,1.6,.6,1.,.9,57.,0,0,0,0],D:0});   // hero beams
+  const ord=rays.map((r,i)=>i).sort((x,y)=>rays[x].D-rays[y].D);ord.forEach((ri,k)=>rays[ri].v[8]=Math.pow(1-k/(ord.length-1),1.4));   // through the gaps = bright
+  rays[rays.length-1].v[8]=rays[rays.length-2].v[8]=1;
+  const NR=rays.length,rd=new Float32Array(NR*12);rays.forEach((r,i)=>rd.set(r.v,i*12));
+  const bR=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bR);gl.bufferData(gl.ARRAY_BUFFER,rd,gl.STATIC_DRAW);
+  const rprog=program(`#version 300 es
+precision highp float; layout(location=0) in vec2 corner; layout(location=1) in vec4 r0; layout(location=2) in vec4 r1; layout(location=3) in vec4 r2;
+uniform vec2 uRes; uniform float uK; uniform vec2 uHub; uniform float uT; uniform vec2 uM; uniform float uMin;
+out float vA; out vec3 vC; out float vS; out float vB; out float vW; out float vR; out float vTr; out float vTier; out vec2 vArt;
+const vec2 EXO=vec2(${EX}.,0.);
+void main(){ float ang=r0.x+0.025*sin(uT*0.05+r1.w); vec2 d=vec2(cos(ang),sin(ang)), n=vec2(-d.y,d.x);
+  float len=r0.z*(0.88+0.12*sin(uT*0.11+r1.w*1.7));
+  vR=r0.y+corner.x*len; vec2 p=uHub+d*vR; vArt=p;
+  float sw=uT*0.045, da=abs(mod(ang-sw+3.14159,6.28318)-3.14159), sweep=exp(-da*da*30.);
+  vec2 tm=uM-uHub; float ma=atan(tm.y,tm.x), dm=abs(mod(ang-ma+3.14159,6.28318)-3.14159), near=uMin*exp(-dm*dm*120.)*smoothstep(1100.,150.,length(tm));
+  vB=0.5+0.35*sin(uT*0.31+r1.w*3.1)+1.3*sweep+1.6*near; vB=vB/(1.+0.35*vB);   // soft cap vW=r0.w; vTr=r2.x; vTier=r2.y;
+  float hw=r2.y>1.5?r0.w:(r0.w+12.)*0.5;
+  vec2 px=(p-EXO)*uK+n*corner.y*hw;
+  vec2 c=px/uRes*2.-1.; gl_Position=vec4(c.x,-c.y,0.,1.); vA=corner.x; vS=corner.y; vC=r1.xyz; }`,
+`#version 300 es
+precision highp float; in float vA; in vec3 vC; in float vS; in float vB; in float vW; in float vR; in float vTr; in float vTier; in vec2 vArt; uniform float uDark; uniform vec2 uTitle; out vec4 o;
+void main(){ float along=smoothstep(0.,.25,vA)*pow(1.-vA,1.3);
+  float inside=mix(0.55,1.,smoothstep(200.,700.,vR));   // behind the ink now: it shows through the gaps of the lace
+  float gap=mix(1.,mix(0.12,1.,vTr),smoothstep(380.,620.,vR));
+  gap*=mix(0.35,1.,smoothstep(90.,320.,length((vArt-uTitle)*vec2(1.,1.6))));   // soften near the title, do not empty that side   // past the rim, only light that found a gap stays strong
+  vec3 c;
+  if(vTier>1.5){ float x=abs(vS); c=vC*exp(-x*x*3.5)*along*vB*0.05*gap*mix(.4,1.,inside); }
+  else{ float x=abs(vS)*(vW+12.)*0.5, cw=max(vW*0.5,0.6), core=exp(-x*x/(2.*cw*cw)), halo=exp(-x*x/(2.*1.8*1.8)), pen=exp(-x*x/(2.*4.5*4.5));   // core, halo, wide penumbra
+    float wcore=vTier<0.5?0.8:0.3;
+    c=(vec3(.9,.97,1.)*core*wcore+vC*halo*0.7+vC*pen*0.22)*along*vB*inside*gap; }
+  if(uDark>.5){ o=vec4(c*0.55,0.); } else { float a=clamp(max(c.r,max(c.g,c.b))*.45,0.,1.); o=vec4(vC*.55*a,a); } }`);
+  const sprog=program(`#version 300 es
+precision highp float; layout(location=0) in vec2 corner; out vec2 vP; uniform vec2 uRes;
+void main(){ vec2 u=vec2(corner.x,(corner.y+1.)*.5); vP=u*uRes; gl_Position=vec4(u*2.-1.,0.,1.); }`,
+`#version 300 es
+precision highp float; in vec2 vP; uniform vec2 uRes; uniform float uK; uniform vec2 uHub; uniform float uT; uniform float uDark; out vec4 o;
+const vec2 EXO=vec2(${EX}.,0.);
+const vec3 A1=vec3(.2,.95,.85), A2=vec3(.35,.8,1.), A3=vec3(1.,.72,.3), A4=vec3(1.,.84,.42);
+void main(){ vec2 art=vec2(vP.x,uRes.y-vP.y)/uK+EXO; vec2 q=art-uHub; float r=length(q), ang=atan(q.y,q.x);
+  vec3 acc=vec3(0.);
+  float px=1./(uK*max(r,1.));   // one screen pixel as an angle at this radius
+  for(int k=0;k<4;k++){ float fk=float(k), dir=mod(fk,2.)<1.?1.:-1.;
+    vec3 col=k==0?A1:k==1?A2:k==2?A3:A4;
+    float reach=2600.+fk*700.+400.*sin(uT*0.05+fk*2.);
+    float rad=smoothstep(380.,700.,r)*smoothstep(reach,reach*0.45,r)*(0.8+0.2*sin(r*0.012-uT*0.4+fk*3.));
+    for(int f=0;f<3;f++){ float ff=float(f);   // each wedge = 3 offset facets, each with a crisp 1-px leading edge
+      float lead=-1.1+fk*0.85+uT*0.011*dir+ff*0.035*dir, w=(0.16+0.06*fk)*(1.-ff*0.25);
+      float u=mod((ang-lead)*dir+3.14159,6.28318)-3.14159;
+      if(u<-3.*px||u>w)continue; float t=max(u,0.)/w;
+      float line=exp(-u*u/(2.*px*px*0.6)), body=smoothstep(0.,px,u)*0.26*exp(-t*3.5)*(1.-ff*0.45);
+      acc+=(col*body+(vec3(1.)*0.28+col*0.35)*line*(1.-ff*0.35)*(1.-t))*rad; } }
+  float g1=exp(-r/70.)*0.32, g2=exp(-r*r/(2.*320.*320.))*0.10;
+  acc+=vec3(.6,1.,.85)*g1+vec3(.45,.85,.75)*g2;
+  for(int k=0;k<3;k++){ float fk=float(k), c=fk*2.09+uT*0.02*(1.+fk*.3), da=abs(mod(ang-c+3.14159,6.28318)-3.14159);
+    acc+=mix(A2,A1,fk*.5)*exp(-da*da*2.)*smoothstep(300.,900.,r)*smoothstep(3200.,900.,r)*0.04; }   // faint washes reach the far edge
+  float dith=fract(52.9829189*fract(dot(vP,vec2(.06711056,.00583715))))/255.;
+  if(uDark>.5){ o=vec4(acc+dith,0.); } else { float a=clamp(max(acc.r,max(acc.g,acc.b))*.5,0.,1.); o=vec4(acc*a*.5,a*.6); } }`);
+  const RU={},SU={};for(const n of ['uRes','uK','uHub','uT','uM','uMin','uDark','uTitle'])RU[n]=gl.getUniformLocation(rprog,n);
+  for(const n of ['uRes','uK','uHub','uT','uDark'])SU[n]=gl.getUniformLocation(sprog,n);
+  const vaoR=gl.createVertexArray();gl.bindVertexArray(vaoR);gl.bindBuffer(gl.ARRAY_BUFFER,bCorner);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,bR);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.FLOAT,false,48,0);gl.vertexAttribDivisor(1,1);
+  gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,4,gl.FLOAT,false,48,16);gl.vertexAttribDivisor(2,1);
+  gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,4,gl.FLOAT,false,48,32);gl.vertexAttribDivisor(3,1);gl.bindVertexArray(null);
+  const vaoS=gl.createVertexArray();gl.bindVertexArray(vaoS);gl.bindBuffer(gl.ARRAY_BUFFER,bCorner);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.bindVertexArray(null);
+  const dark=THEME?1:0,t0=performance.now()/1000;let mOn=0;
+  fxDraw=()=>{const t=performance.now()/1000-t0+(QS.has('fxt')?+QS.get('fxt'):40);mOn+=((m.in?1:0)-mOn)*0.08;
+    gl.viewport(0,0,W,H);gl.enable(gl.BLEND);
+    if(dark)gl.blendFunc(gl.ONE,gl.ONE);else gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(sprog);gl.bindVertexArray(vaoS);gl.uniform2f(SU.uRes,W,H);gl.uniform1f(SU.uK,K);gl.uniform2f(SU.uHub,HUB.x,HUB.y);gl.uniform1f(SU.uT,t);gl.uniform1f(SU.uDark,dark);
+    gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    gl.useProgram(rprog);gl.bindVertexArray(vaoR);gl.uniform2f(RU.uRes,W,H);gl.uniform1f(RU.uK,K);gl.uniform2f(RU.uHub,HUB.x,HUB.y);gl.uniform1f(RU.uT,t);
+    gl.uniform2f(RU.uM,m.x,m.y);gl.uniform1f(RU.uMin,mOn);gl.uniform1f(RU.uDark,dark);{const tb=document.querySelector('h1,.title,header')?.getBoundingClientRect();const tx=tb?tb.left+tb.width/2:innerWidth-120,ty=tb?tb.top+tb.height/2:40;gl.uniform2f(RU.uTitle,tx*DPR/K+EX,ty*DPR/K)}
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,NR);gl.bindVertexArray(null)}}
 
 // ================= paper tone by time of day =================
 // The paper takes a slightly different tone through the day: cool in the morning, warm in the
@@ -521,16 +621,19 @@ function frame(){
 
   simMs=simMs*0.95+(performance.now()-s0)*0.05;
   if(minis.length&&stepMinis(now,dt))any=true;
+  if(FX)any=true;
   if(any||moving||dirty){moving=any;if(dirty)dirty--;render()}   // still picture: nothing to redraw
   requestAnimationFrame(frame);
 }
 function render(){
   for(const q of minis)if(!q.tc)buildMini(q);
   gl.bindTexture(gl.TEXTURE_2D,texJ);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,JTW,JTH,gl.RGBA,gl.FLOAT,jd);
-  drawArt(W,H,K,0,0,texInk);drawMinis();
+  if(FX){gl.viewport(0,0,W,H);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);fxDraw();drawArt(W,H,K,0,0,texInk,true)}   // light sits behind the ink
+  else drawArt(W,H,K,0,0,texInk);
+  drawMinis();
 }
-function drawArt(w,h,k,ox,oy,inkTex){
-  gl.viewport(0,0,w,h);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);
+function drawArt(w,h,k,ox,oy,inkTex,keep){
+  gl.viewport(0,0,w,h);if(!keep){gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT)}
   gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
   gl.useProgram(prog);
   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,texJ);gl.uniform1i(U.uJ,0);
