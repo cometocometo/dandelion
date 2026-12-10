@@ -134,12 +134,16 @@ const jpx=Float32Array.from(jsz);   // drawing (pixels) hanging beyond each hing
 // as far as the point where it joins. A branch goes on through its largest child; the others are new branches.
 const jt0=new Float32Array(NJ),jdur=new Float32Array(NJ);let DMAX=0;
 {const big=new Int32Array(NJ).fill(-1);for(let j=0;j<NJ;j++){const p=jpar[j];if(p>=0&&(big[p]<0||jpx[j]>jpx[big[p]]))big[p]=j}
- const bS=new Float32Array(NJ),bV=new Float32Array(NJ);   // per hinge: its branch's start time and speed (copied down the branch)
- const SPREAD=QS.has('spread')?+QS.get('spread'):700;     // how far apart branch start times are spread
+ const bS=new Float32Array(NJ),bV=new Float32Array(NJ);let LPX=1;for(let j=0;j<NJ;j++)LPX=Math.max(LPX,jpx[j]);LPX=Math.log(1+LPX);   // per hinge: its branch's start time and speed (copied down the branch)
+ const SPREAD=QS.has('spread')?+QS.get('spread'):1800;    // how far apart branch start times are spread
  // loose islands (not joined to the plant) wait until the plant has grown in next to them
  const CS=16,GW=Math.ceil(IW/CS),GH=Math.ceil(IH/CS),near=new Float32Array(GW*GH).fill(Infinity);let built=false;
  for(let j=0;j<NJ;j++){const p=jpar[j],cont=p>=0&&big[p]===j;
-  if(cont){bS[j]=bS[p];bV[j]=bV[p]}else{bS[j]=Math.random()*SPREAD;bV[j]=0.25+Math.random()*1.5}
+  // big stems leave early and steadily; smaller branches and twigs start anywhere in the time span,
+  // a few very late, at speeds from slow to many times faster
+  if(cont){bS[j]=bS[p];bV[j]=bV[p]}else{const rel=Math.log(1+jpx[j])/LPX,r=Math.pow(rel,2);
+    bS[j]=(Math.random()*SPREAD+(Math.random()<0.2?Math.random()*SPREAD:0))*(1-0.9*r);
+    bV[j]=(0.12*Math.pow(18,Math.random()))*(1-r)+(0.9+Math.random()*0.6)*r}
   const len=p<0?6:Math.max(1,JDa[j]-JDa[p]);jdur[j]=len/bV[j];
   let ready=p<0?0:jt0[p]+jdur[p];   // the parent has reached this point
   if(p<0&&j>0){if(!built){for(let k=0;k<j;k++){const c=((jry[k]/CS)|0)*GW+((jrx[k]/CS)|0);near[c]=Math.min(near[c],jt0[k]+jdur[k])}built=true}
@@ -148,7 +152,12 @@ const jt0=new Float32Array(NJ),jdur=new Float32Array(NJ);let DMAX=0;
     ready=t===Infinity?DMAX*0.8:t;bS[j]=ready+Math.random()*SPREAD*0.15}
   jt0[j]=cont?ready:Math.max(ready,bS[j]);
   DMAX=Math.max(DMAX,jt0[j]+jdur[j])}}
-const GROW=QS.has('grow')?+QS.get('grow'):6;   // seconds
+const GROW=QS.has('grow')?+QS.get('grow'):16;
+// The clock is paced by how much of the drawing has finished growing, so new growth keeps appearing at a
+// steady rate from the first moment to the last (a few very slow branches do not stall the start).
+const QT=new Float32Array(257);{const own=Float32Array.from(jpx);for(let j=0;j<NJ;j++)if(jpar[j]>=0)own[jpar[j]]-=jpx[j];
+ const idx=new Uint32Array(NJ).map((_,k)=>k),te=new Float32Array(NJ);for(let j=0;j<NJ;j++)te[j]=jt0[j]+jdur[j];idx.sort((a,b)=>te[a]-te[b]);
+ let T=0;for(let j=0;j<NJ;j++)T+=own[j];let acc=0,q=1;for(const j of idx){acc+=own[j];while(q<=256&&acc>=T*q/256)QT[q++]=te[j]}while(q<=256)QT[q++]=DMAX;QT[256]=DMAX}   // seconds
 let intro=!reduce&&GROW>0,introT0=-1,front=0;
 const jk=new Float32Array(NJ),jc=new Float32Array(NJ),jo=new Float32Array(NJ),jv=new Float32Array(NJ);
 const jw=new Float32Array(NJ),jph=new Float32Array(NJ),jmv=new Uint8Array(NJ);
@@ -279,7 +288,7 @@ function frame(){
 
   // joints, parents first: place each joint on its parent's turned branch, then let the wind turn it
   let any=false;const windy=Math.abs(m.vx)+Math.abs(m.vy)>1||gusts.length>0;
-  if(intro){if(introT0<0)introT0=now;const u=Math.min(1,(now-introT0)/GROW);front=DMAX*(1-Math.pow(1-u,1.3));if(u>=1)intro=false;any=true}
+  if(intro){if(introT0<0)introT0=now;const u=Math.min(1,(now-introT0)/GROW);{const x=u*256,i=Math.min(255,x|0);front=QT[i]+(QT[i+1]-QT[i])*(x-i)}if(u>=1)intro=false;any=true}
   if(windy||awake||flying||intro||any){
     for(let j=0;j<NJ;j++){const p=jpar[j],o=j*4,ds=jst[j];
       let own=1;
@@ -340,7 +349,7 @@ function peek(cx,cy,w,h,z){render();const o=new Uint8Array(w*h*4);gl.readPixels(
   const bg=[245,239,228];for(let y=0;y<h;y++)for(let i=0;i<w;i++){const a=((h-1-y)*w+i)*4,b=(y*w+i)*4,k=255-o[a+3];for(let q=0;q<3;q++)id.data[b+q]=o[a+q]+bg[q]*k/255;id.data[b+3]=255}
   x.putImageData(id,0,0);let v=document.getElementById('peek');if(!v){v=document.createElement('img');v.id='peek';document.body.appendChild(v)}
   v.src=c.toDataURL();v.style.cssText=`position:fixed;right:0;top:0;width:${w*z}px;height:${h*z}px;image-rendering:pixelated;z-index:9;border:1px solid #000`}
-window.__dand={peek,segments:NS,joints:NJ,worst(){let b=-1,d=0;for(let j=0;j<NJ;j++){const e=Math.hypot(jd[j*4]-jrx[j],jd[j*4+1]-jry[j]);if(e>d){d=e;b=j}}return{j:b,d,p:jpar[b],st:jst[b],px:jpx[b],w:jd[b*4+3],mv:jmv[b],awake,flying}},flashes(){let n=0;for(let j=0;j<NJ;j++)if(jst[j]===2&&jd[j*4+3]>0)n++;return n},stats(){const c=[0,0,0,0,0],px=[0,0,0,0,0];let big=0;for(let j=0;j<NJ;j++)if(jst[j]){c[jst[j]]++;px[jst[j]]+=jpx[j];big=Math.max(big,jpx[j])}return{count:c,pixels:px,biggest:big,flying}},get maxMove(){let d=0;for(let j=0;j<NJ;j++)d=Math.max(d,Math.hypot(jd[j*4]-jrx[j],jd[j*4+1]-jry[j]));return d},get maxAngle(){let a=0;for(let j=0;j<NJ;j++)a=Math.max(a,Math.abs(jo[j]));return a},get K(){return K},get fps(){return fps},get simMs(){return simMs},blow};
+window.__dand={peek,segments:NS,joints:NJ,worst(){let b=-1,d=0;for(let j=0;j<NJ;j++){const e=Math.hypot(jd[j*4]-jrx[j],jd[j*4+1]-jry[j]);if(e>d){d=e;b=j}}return{j:b,d,p:jpar[b],st:jst[b],px:jpx[b],w:jd[b*4+3],mv:jmv[b],awake,flying}},flashes(){let n=0;for(let j=0;j<NJ;j++)if(jst[j]===2&&jd[j*4+3]>0)n++;return n},growCurve(){const o=[];let tot=0;for(let j=0;j<NJ;j++)tot+=jpx[j]-(0);const own=new Float32Array(NJ);for(let j=0;j<NJ;j++)own[j]=jpx[j];for(let j=0;j<NJ;j++)if(jpar[j]>=0)own[jpar[j]]-=jpx[j];let T=0;for(let j=0;j<NJ;j++)T+=own[j];const sec=[0.25,0.5,1,2,3,4,6,8,10,12,14,16],done=[],started=[];for(const t of sec){const x=Math.min(1,t/GROW)*256,i=Math.min(255,x|0),f=QT[i]+(QT[i+1]-QT[i])*(x-i);let d=0,st=0;for(let j=0;j<NJ;j++){if(jt0[j]+jdur[j]<=f)d+=own[j];if(jt0[j]<=f)st+=own[j]}done.push(Math.round(100*d/T));started.push(Math.round(100*st/T))}return{sec,started,done}},stats(){const c=[0,0,0,0,0],px=[0,0,0,0,0];let big=0;for(let j=0;j<NJ;j++)if(jst[j]){c[jst[j]]++;px[jst[j]]+=jpx[j];big=Math.max(big,jpx[j])}return{count:c,pixels:px,biggest:big,flying}},get maxMove(){let d=0;for(let j=0;j<NJ;j++)d=Math.max(d,Math.hypot(jd[j*4]-jrx[j],jd[j*4+1]-jry[j]));return d},get maxAngle(){let a=0;for(let j=0;j<NJ;j++)a=Math.max(a,Math.abs(jo[j]));return a},get K(){return K},get fps(){return fps},get simMs(){return simMs},blow};
 })();
 </script>
 </body>
