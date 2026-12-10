@@ -306,6 +306,25 @@ function openLink(x,y){const L=linkAt(x,y);if(!L)return false;
   gusts.push({x:L.x-90,y:L.y+25,dx:0.95,dy:-0.3,a:380,sp:240,life:0});
   tag.style.opacity=0;cv.style.cursor='';hoverL=null;setTimeout(()=>{location.href=L.url},1100);return true}
 
+// ================= idle life =================
+// While nobody touches the page, a soft puff of air passes now and then over a random part of the
+// dandelion, and sometimes it carries off one small seed. The page never sits completely dead.
+const IDLE=QS.has('idle')?+QS.get('idle'):1;   // 0 turns idle life off
+let nextPuff=0;
+function idleLife(now){
+  if(!IDLE||intro||reduce)return;
+  if(now-Math.max(lastMove,lastClick)<4){nextPuff=Math.max(nextPuff,now+2);return}
+  if(now<nextPuff)return;nextPuff=now+5+Math.random()*7;
+  const ang=-0.3+(Math.random()-.5)*0.6,dx=Math.cos(ang),dy=Math.sin(ang);   // to the right, a little up, a little varied
+  const cx=HUB.x+(Math.random()-.3)*520,cy=HUB.y+(Math.random()-.5)*900;
+  gusts.push({x:cx-dx*160,y:cy-dy*160,dx,dy,a:140+Math.random()*120,sp:150+Math.random()*80,life:0});
+  if(Math.random()<(QS.has('sp')?+QS.get('sp'):0.45)){   // one small seed lets go as the puff passes
+    const LIM=220,c=[];for(let j=0;j<NJ;j++){const p=jpar[j];if(jst[j]||jpx[j]>LIM||jpx[j]<15||(p>=0&&jpx[p]<=LIM))continue;
+      if(Math.hypot(jrx[j]-cx,jry[j]-cy)<80&&Math.hypot(jrx[j]-HUB.x,jry[j]-HUB.y)>40)c.push(j)}
+    if(c.length){const j=c[(Math.random()*c.length)|0];let up=false;for(let q=jpar[j];q>=0;q=jpar[q])if(jst[q]){up=true;break}
+      if(!up){const f=j*10;jst[j]=4;jt[j]=now+0.5+Math.random()*0.6;jf[f+7]=dx;jf[f+8]=dy;jf[f+9]=30+Math.random()*30;flying++}}}
+}
+
 // ================= frame =================
 let prev=performance.now()/1000,fpsN=0,fpsT=prev,fps=0,simMs=0,moving=false,awake=false;
 function frame(){
@@ -313,6 +332,7 @@ function frame(){
   fpsN++;if(now-fpsT>1){fps=fpsN/(now-fpsT);fpsN=0;fpsT=now}
   const s0=performance.now();
   if(now-lastMove>0.05){const k=Math.exp(-dt*9);m.vx*=k;m.vy*=k}
+  idleLife(now);
   for(let i=gusts.length-1;i>=0;i--){const g=gusts[i];g.x+=g.dx*g.sp*dt;g.y+=g.dy*g.sp*dt;g.life+=dt;g.a*=Math.exp(-dt*0.7);if(g.a<12||g.life>4)gusts.splice(i,1)}
 
   // joints, parents first: place each joint on its parent's turned branch, then let the wind turn it
