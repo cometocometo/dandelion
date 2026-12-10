@@ -11,16 +11,11 @@
   canvas{position:fixed;left:0;top:0;width:100vw;height:100vh;display:block;cursor:crosshair;touch-action:none}
   .t{position:fixed;right:34px;top:30px;margin:0;text-align:right;font:600 12px/1.4 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:.34em;text-transform:uppercase;color:var(--fg);pointer-events:none;user-select:none}
   .t span{display:block;margin-top:6px;font-weight:400;letter-spacing:.18em;color:var(--muted);text-transform:lowercase}
-  .hint{position:fixed;right:34px;bottom:70px;text-align:right;font:11px/1.6 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:.12em;color:var(--muted);pointer-events:none;user-select:none;transition:opacity 1.2s}
-  .enter{position:fixed;right:34px;bottom:26px;font:600 11px/1 "Helvetica Neue",Helvetica,Arial,sans-serif;letter-spacing:.34em;text-transform:uppercase;color:var(--fg);text-decoration:none;padding:10px 0 8px;border-bottom:1px solid var(--fg)}
-  .enter:hover{color:var(--accent);border-color:var(--accent)}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <h1 class="t">Design Solution<span>an archive, re-grown</span></h1>
-<div class="hint" id="hint">move to breathe &nbsp;·&nbsp; click to scatter</div>
-<a class="enter" href="../modern/index.html">Enter</a>
 <script>
 (async () => {
 'use strict';
@@ -234,8 +229,7 @@ cv.addEventListener('pointermove',e=>{
   m.x=x;m.y=y;m.in=true;m.last=now;lastMove=now;
 });
 cv.addEventListener('pointerleave',()=>{m.in=false});
-cv.addEventListener('pointerdown',e=>{const [x,y]=toA(e.clientX,e.clientY);blow(x,y);hint.style.opacity=0});
-const hint=document.getElementById('hint');
+cv.addEventListener('pointerdown',e=>{const [x,y]=toA(e.clientX,e.clientY);blow(x,y)});
 const gusts=[];let WX=0,WY=0;
 function wind(x,y){
   let a=0,b=0;   // no idle breeze: at rest the drawing sits still
