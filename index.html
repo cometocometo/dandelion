@@ -104,20 +104,22 @@ const NS=cnt/2;
 // Islands of ink that do not touch the hub grow from their own pixel nearest the hub, which stays put.
 const par=new Int32Array(NP).fill(-2),depth=new Uint16Array(NP),order=new Int32Array(NP);let no=0;
 const isInk=new Uint8Array(NP);for(let i=0;i<NP;i++)isInk[i]=on(i)?1:0;
-function bfs(st0){par[st0]=-1;depth[st0]=0;let h=no;order[no++]=st0;
+const plen=new Float32Array(NP);   // true length of the path from the hub (a diagonal step counts 1.41)
+function bfs(st0){par[st0]=-1;depth[st0]=0;plen[st0]=Math.hypot(st0%IW-HUB.x,((st0/IW)|0)-HUB.y);let h=no;order[no++]=st0;
   while(h<no){const i=order[h++],x=i%IW,y=(i/IW)|0;
     for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){if(!dx&&!dy)continue;const u=x+dx,v=y+dy;if(u<0||v<0||u>=IW||v>=IH)continue;const q=v*IW+u;
-      if(isInk[q]&&par[q]===-2){par[q]=i;depth[q]=depth[i]+1;order[no++]=q}}}}
+      if(isInk[q]&&par[q]===-2){par[q]=i;depth[q]=depth[i]+1;plen[q]=plen[i]+(dx&&dy?1.4142:1);order[no++]=q}
+      else if(isInk[q]&&par[q]>=0&&depth[q]===depth[i]+1&&plen[i]+(dx&&dy?1.4142:1)<plen[q]){par[q]=i;plen[q]=plen[i]+(dx&&dy?1.4142:1)}}}}
 {const ids=[],key=[];for(let i=0;i<NP;i++)if(isInk[i]){ids.push(i);key.push((i%IW-HUB.x)**2+(((i/IW)|0)-HUB.y)**2)}
  const idx=new Uint32Array(ids.length).map((_,k)=>k);idx.sort((a,b)=>key[a]-key[b]);
  for(const k of idx)if(par[ids[k]]===-2)bfs(ids[k]);}
-const jOf=new Uint32Array(NP),JPa=[],JXa=[],JYa=[];
+const jOf=new Uint32Array(NP),JPa=[],JXa=[],JYa=[],JDa=[];
 // A hinge holds one short piece of a stroke across its whole width: the pixels in the same JL-px band
 // of path length that touch each other, within a few px of the piece's first pixel. Thick strokes then
 // bend as one, instead of splitting into hairlines.
 {const done=new Uint8Array(NP),stk=new Int32Array(NP);
  for(let k=0;k<no;k++){const i=order[k];if(done[i])continue;
-  const J=JPa.length,ix=i%IW,iy=(i/IW)|0,bd=(depth[i]/JL)|0;JPa.push(par[i]<0?-1:jOf[par[i]]);JXa.push(ix+.5);JYa.push(iy+.5);
+  const J=JPa.length,ix=i%IW,iy=(i/IW)|0,bd=(depth[i]/JL)|0;JPa.push(par[i]<0?-1:jOf[par[i]]);JDa.push(plen[i]);JXa.push(ix+.5);JYa.push(iy+.5);
   let sp=0;stk[sp++]=i;done[i]=1;jOf[i]=J;
   while(sp){const q=stk[--sp],x=q%IW,y=(q/IW)|0;
     for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const u=x+dx,v=y+dy;
@@ -127,6 +129,27 @@ const NJ=JPa.length,jpar=Int32Array.from(JPa),jrx=Float32Array.from(JXa),jry=Flo
 const jsz=new Float32Array(NJ);for(let k=0;k<no;k++)jsz[jOf[order[k]]]++;
 for(let j=NJ-1;j>=0;j--)if(jpar[j]>=0)jsz[jpar[j]]+=jsz[j];
 const jpx=Float32Array.from(jsz);   // drawing (pixels) hanging beyond each hinge
+// Grow-in: on first load each branch grows on its own, in a random order and at its own random speed,
+// from its base to its tip. A branch starts at its random time, but never before its parent has grown
+// as far as the point where it joins. A branch goes on through its largest child; the others are new branches.
+const jt0=new Float32Array(NJ),jdur=new Float32Array(NJ);let DMAX=0;
+{const big=new Int32Array(NJ).fill(-1);for(let j=0;j<NJ;j++){const p=jpar[j];if(p>=0&&(big[p]<0||jpx[j]>jpx[big[p]]))big[p]=j}
+ const bS=new Float32Array(NJ),bV=new Float32Array(NJ);   // per hinge: its branch's start time and speed (copied down the branch)
+ const SPREAD=QS.has('spread')?+QS.get('spread'):700;     // how far apart branch start times are spread
+ // loose islands (not joined to the plant) wait until the plant has grown in next to them
+ const CS=16,GW=Math.ceil(IW/CS),GH=Math.ceil(IH/CS),near=new Float32Array(GW*GH).fill(Infinity);let built=false;
+ for(let j=0;j<NJ;j++){const p=jpar[j],cont=p>=0&&big[p]===j;
+  if(cont){bS[j]=bS[p];bV[j]=bV[p]}else{bS[j]=Math.random()*SPREAD;bV[j]=0.25+Math.random()*1.5}
+  const len=p<0?6:Math.max(1,JDa[j]-JDa[p]);jdur[j]=len/bV[j];
+  let ready=p<0?0:jt0[p]+jdur[p];   // the parent has reached this point
+  if(p<0&&j>0){if(!built){for(let k=0;k<j;k++){const c=((jry[k]/CS)|0)*GW+((jrx[k]/CS)|0);near[c]=Math.min(near[c],jt0[k]+jdur[k])}built=true}
+    const cx=(jrx[j]/CS)|0,cy=(jry[j]/CS)|0;let t=Infinity;
+    for(let r=1;r<=6&&t===Infinity;r++)for(let v=cy-r;v<=cy+r;v++)for(let u=cx-r;u<=cx+r;u++)if(u>=0&&v>=0&&u<GW&&v<GH)t=Math.min(t,near[v*GW+u]);
+    ready=t===Infinity?DMAX*0.8:t;bS[j]=ready+Math.random()*SPREAD*0.15}
+  jt0[j]=cont?ready:Math.max(ready,bS[j]);
+  DMAX=Math.max(DMAX,jt0[j]+jdur[j])}}
+const GROW=QS.has('grow')?+QS.get('grow'):6;   // seconds
+let intro=!reduce&&GROW>0,introT0=-1,front=0;
 const jk=new Float32Array(NJ),jc=new Float32Array(NJ),jo=new Float32Array(NJ),jv=new Float32Array(NJ);
 const jw=new Float32Array(NJ),jph=new Float32Array(NJ),jmv=new Uint8Array(NJ);
 for(let j=0;j<NJ;j++){const z=1+jsz[j]/S0,w=Math.max(1.8,W0/Math.pow(z,0.3))*(0.8+Math.random()*0.4);
@@ -256,7 +279,8 @@ function frame(){
 
   // joints, parents first: place each joint on its parent's turned branch, then let the wind turn it
   let any=false;const windy=Math.abs(m.vx)+Math.abs(m.vy)>1||gusts.length>0;
-  if(windy||awake||flying){
+  if(intro){if(introT0<0)introT0=now;const u=Math.min(1,(now-introT0)/GROW);front=DMAX*(1-Math.pow(1-u,1.3));if(u>=1)intro=false;any=true}
+  if(windy||awake||flying||intro||any){
     for(let j=0;j<NJ;j++){const p=jpar[j],o=j*4,ds=jst[j];
       let own=1;
       if(ds){any=true;const f=j*10;
@@ -273,12 +297,13 @@ function frame(){
         else if(ds===2){if(now>=jt[j]&&now-lastClick>=5){jst[j]=3;jt[j]=now}own=0}
         else if(ds===3){let g=(now-jt[j])/1.5;if(g>=1){g=1;jst[j]=0;flying--}own=g*g*(3-2*g)}
         jmv[j]=1}
+      let gE=1;if(intro){const g=Math.min(1,Math.max(0,(front-jt0[j])/jdur[j]));gE=1-(1-g)*(1-g);own*=Math.min(1,g*3)}
       if(p<0){jd[o]=jrx[j];jd[o+1]=jry[j];jd[o+2]=0;jd[o+3]=own;jmv[j]=jst[j]?1:0;continue}   // a loose island: back in its place
       const po=p*4;
-      if(!ds&&!jmv[p]&&jo[j]===0&&jv[j]===0){const nx=jrx[j],ny=jry[j];   // parent at rest, hinge at rest: skip the maths unless wind reaches it
+      if(!intro&&!ds&&!jmv[p]&&jo[j]===0&&jv[j]===0){const nx=jrx[j],ny=jry[j];   // parent at rest, hinge at rest: skip the maths unless wind reaches it
         if(!(windy&&(gusts.length||(nx-m.x)*(nx-m.x)+(ny-m.y)*(ny-m.y)<90000))){if(jmv[j]){jd[o]=nx;jd[o+1]=ny;jd[o+2]=0;jd[o+3]=1;jmv[j]=0}continue}}
       jmv[j]=1;const tp=jd[po+2],c=Math.cos(tp),s=Math.sin(tp),dx=jrx[j]-jrx[p],dy=jry[j]-jry[p];
-      const ux=c*dx-s*dy,uy=s*dx+c*dy,x=jd[po]+ux,y=jd[po+1]+uy;jd[o]=x;jd[o+1]=y;
+      const ux=(c*dx-s*dy)*gE,uy=(s*dx+c*dy)*gE,x=jd[po]+ux,y=jd[po+1]+uy;jd[o]=x;jd[o+1]=y;
       let tq=0;if(windy&&(gusts.length||(x-m.x)*(x-m.x)+(y-m.y)*(y-m.y)<90000)){wind(x,y);const L=Math.hypot(dx,dy)||1;tq=((ux*WY-uy*WX)/L+FLUT*Math.hypot(WX,WY)*Math.sin(now*jw[j]+jph[j]))*jsz[j]*jk[j]}
       let v=jv[j]+(tq-jk[j]*jo[j]-jc[j]*jv[j])*dt,a=jo[j]+v*dt;
       if(a>AMAX)a=AMAX;else if(a<-AMAX)a=-AMAX;
