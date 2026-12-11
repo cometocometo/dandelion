@@ -41,8 +41,9 @@ const GAIN=QS.has('g')?+QS.get('g'):0.0008, W0=QS.has('w0')?+QS.get('w0'):14, S0
       ZETA=QS.has('z')?+QS.get('z'):0.14, KEXP=QS.has('e')?+QS.get('e'):0.8, FLUT=QS.has('f')?+QS.get('f'):0.6, AMAX=QS.has('a')?+QS.get('a'):0.45, TMAX=QS.has('t')?+QS.get('t'):1.2;
 const LW=QS.has('w')?QS.get('w'):'auto';         // line width in device px; 'k' = art scale; 'auto' = 0.94 x art scale, never under 1 px
 
-const cv=document.getElementById('c');
-const gl=cv.getContext('webgl2',{antialias:false,alpha:true,premultipliedAlpha:true});
+let cv=document.getElementById('c');
+// Renderer: native WebGPU where the browser has it, else WebGL2 (?gl=1 forces WebGL2). Both draw the same picture.
+const WANT_GPU=!QS.has('gl')&&!!navigator.gpu;
 const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const img=new Image();img.src=SRC;await img.decode();
@@ -193,56 +194,9 @@ const JTW=512,JTH=Math.ceil(NJ/JTW);
 const jd=new Float32Array(JTW*JTH*4),jr=new Float32Array(JTW*JTH*4);
 for(let j=0;j<NJ;j++){jd[j*4]=jr[j*4]=jrx[j];jd[j*4+1]=jr[j*4+1]=jry[j];jd[j*4+3]=1}   // w: opacity
 
-// ================= GL =================
-function sh(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(o);return o}
-function program(vs,fs){const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,vs));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw gl.getProgramInfoLog(p);return p}
 const TROWS=Math.ceil(NTILE/128);
-const prog=program(`#version 300 es
-precision highp float; precision highp int;
-layout(location=0) in vec2 corner; layout(location=1) in uvec2 pr;
-uniform highp usampler2D uJOf; uniform highp sampler2D uJ; uniform highp sampler2D uJR; uniform highp sampler2D uTile; uniform highp sampler2D uInk;
-uniform vec2 uRes; uniform float uK; uniform float uW; uniform vec2 uOff; const vec2 EXO=vec2(${EX}.,0.);
-const int TW=${TW}, TS=${TS}, TROWS=${TROWS}, IW=${IW}, JTW=${JTW};
-// a pixel moves with its joint: turned by the joint's total angle about the joint's rest point
-vec2 bend(vec2 p,ivec2 q,vec2 c,out vec2 dc,out float ja){ int j=int(texelFetch(uJOf,q,0).r); ivec2 jc=ivec2(j%JTW,j/JTW);
-  vec4 S=texelFetch(uJ,jc,0); ja=S.w; vec2 R=texelFetch(uJR,jc,0).xy; float cr=cos(S.z),sr=sin(S.z); mat2 M=mat2(cr,sr,-sr,cr);
-  dc=S.xy+M*(c-R); return S.xy+M*(p-R); }
-vec2 place(vec2 p,ivec2 q,int t,out float al){
-  ivec2 tc=ivec2(t%128,t/128); vec4 A=texelFetch(uTile,tc,0); vec4 B=texelFetch(uTile,tc+ivec2(0,TROWS),0);
-  al=B.y; vec2 c=(vec2(float(t%TW),float(t/TW))+.5)*float(TS);
-  if(A.w>.5){ float cr=cos(A.z),sr=sin(A.z); vec2 r=p-c; return A.xy+vec2(r.x*cr-r.y*sr,r.x*sr+r.y*cr); }
-  vec2 dc; float ja; vec2 dp=bend(p,q,c,dc,ja); al*=ja; return dc+(dp-dc)*B.x; }
-out vec4 vC; out float vS; out float vH;
-void main(){
-  ivec2 qa=ivec2(int(pr.x)%IW,int(pr.x)/IW), qb=ivec2(int(pr.y)%IW,int(pr.y)/IW);
-  vec2 pa=vec2(qa)+.5, pb=vec2(qb)+.5; vec2 mid=(pa+pb)*.5;
-  int t=int(mid.y)/TS*TW+int(mid.x)/TS; float al;
-  vec2 a=(place(pa,qa,t,al)-EXO-uOff)*uK, b=(place(pb,qa,t,al)-EXO-uOff)*uK;
-  vec2 d=b-a; float l=length(d); vec2 dir=l>1e-4?d/l:vec2(1.,0.); vec2 n=vec2(-dir.y,dir.x);
-  float h=uW*.5+1.;
-  vec2 p=mix(a,b,corner.x)+dir*(corner.x*2.-1.)*uW*.5+n*corner.y*h;
-  vS=corner.y*h; vH=uW*.5; vC=mix(texelFetch(uInk,qa,0),texelFetch(uInk,qb,0),corner.x)*al;
-  vec2 c=p/uRes*2.-1.; gl_Position=vec4(c.x,-c.y,0.,1.); }`,
-`#version 300 es
-precision highp float; in vec4 vC; in float vS; in float vH; out vec4 o;
-void main(){ float a=clamp(vH+.5-abs(vS),0.,1.)*min(1.,vH*2.); if(a*vC.a<.003)discard; o=vC*a; }`);
-const U={};for(const n of ['uJOf','uJ','uJR','uTile','uInk','uRes','uK','uW','uOff'])U[n]=gl.getUniformLocation(prog,n);
-const vao=gl.createVertexArray();gl.bindVertexArray(vao);
-const bCorner=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bCorner);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,-1,0,1,1,-1,1,1]),gl.STATIC_DRAW);
-gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
-const bPairs=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bPairs);gl.bufferData(gl.ARRAY_BUFFER,pairs.subarray(0,cnt),gl.STATIC_DRAW);
-gl.enableVertexAttribArray(1);gl.vertexAttribIPointer(1,2,gl.UNSIGNED_INT,0,0);gl.vertexAttribDivisor(1,1);
-gl.bindVertexArray(null);
-function tex(ifmt,fmt,type,w,h,data){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
-  gl.texImage2D(gl.TEXTURE_2D,0,ifmt,w,h,0,fmt,type,data);
-  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t}
-const texInk=tex(gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,IW,IH,ink);
-const texJOf=tex(gl.R32UI,gl.RED_INTEGER,gl.UNSIGNED_INT,IW,IH,jOf);
-const texJ=tex(gl.RGBA32F,gl.RGBA,gl.FLOAT,JTW,JTH,jd),texJR=tex(gl.RGBA32F,gl.RGBA,gl.FLOAT,JTW,JTH,jr);
 const tileData=new Float32Array(128*TROWS*2*4);
 for(let t=0;t<NTILE;t++){const b=(TROWS*128+t)*4;tileData[b]=1;tileData[b+1]=1}  // scale 1, alpha 1
-const texTile=tex(gl.RGBA32F,gl.RGBA,gl.FLOAT,128,TROWS*2,tileData);
 
 // ================= layout: the art fills the screen height, against the left edge =================
 let W,H,DPR,K,dirty=2;
@@ -256,13 +210,7 @@ resize();addEventListener('resize',resize);addEventListener('visibilitychange',(
 const SPR=512,SR=330,SX0=HUB.x-SR,SY0=HUB.y-SR,SK=SPR/(2*SR);
 const jp=new Float32Array(NJ);for(let j=0;j<NJ;j++){const te=jt0[j]+jdur[j];let lo=0,hi=256;while(hi-lo>1){const md=(lo+hi)>>1;if(QT[md]<te)lo=md;else hi=md}jp[j]=hi/256}
 const tink=new Uint8Array(NP*4);for(let i=0;i<NP;i++){const a=ink[i*4+3];if(!a)continue;tink[i*4]=Math.round(jp[jOf[i]]*a);tink[i*4+3]=a}
-const texTInk=tex(gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,IW,IH,tink);
-function sprite(inkTex,t){if(!t){t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,SPR,SPR,0,gl.RGBA,gl.UNSIGNED_BYTE,null)}
-  const fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);
-  drawArt(SPR,SPR,SK,SX0-EX,SY0,inkTex);gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);
-  gl.bindTexture(gl.TEXTURE_2D,t);gl.generateMipmap(gl.TEXTURE_2D);
-  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t}
+const GFX=await makeRenderer();   // WebGPU or WebGL2 (see the renderers at the end)
 // Each small dandelion is its own plant: drawn from the big one, but with a random recipe, like the regrowth:
 // whole rays missing, rays and side branches of random length, a random share of buds and flowers
 // (sometimes none), and often stopped young. The recipe poses the hinges, the drawing is rendered once into
@@ -283,20 +231,7 @@ function miniRecipe(){const G=new Float32Array(NJ),A=new Float32Array(NJ),pose=n
     else{pose[o]=pose[p*4]+f*(jrx[j]-jrx[p]);pose[o+1]=pose[p*4+1]+f*(jry[j]-jry[p]);pose[o+3]=pose[p*4+3]*a}}
   return pose}
 function buildMini(q){const pose=miniRecipe();
-  gl.bindTexture(gl.TEXTURE_2D,texJ);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,JTW,JTH,gl.RGBA,gl.FLOAT,pose);
-  q.tc=sprite(texInk);q.tt=sprite(texTInk)}
-const mprog=program(`#version 300 es
-precision highp float; layout(location=0) in vec2 corner; uniform mat3 uT; uniform vec2 uRes; out vec2 vUV;
-void main(){ vec2 u=vec2(corner.x,(corner.y+1.)*.5); vUV=u; vec2 p=(uT*vec3(u,1.)).xy; vec2 c=p/uRes*2.-1.; gl_Position=vec4(c.x,-c.y,0.,1.); }`,
-`#version 300 es
-precision highp float; in vec2 vUV; uniform sampler2D uC; uniform sampler2D uTm; uniform float uG; uniform float uA; uniform int uMode; uniform vec4 uCol; out vec4 o;
-void main(){
-  if(uMode==1){ float e=1.-abs(vUV.y*2.-1.); o=uCol*uA*clamp(e*2.5,0.,1.); return; }   // the stalk
-  vec2 uv=vec2(vUV.x,1.-vUV.y); vec4 c=texture(uC,uv); vec4 t=texture(uTm,uv); float p=t.a>.004?t.r/t.a:1.;
-  float vis=clamp((uG-p)/.05+1.,0.,1.); float m=smoothstep(1.,.78,length(vUV-.5)*2.);
-  o=c*vis*m*uA; }`);
-const MU={};for(const n of ['uT','uRes','uC','uTm','uG','uA','uMode','uCol'])MU[n]=gl.getUniformLocation(mprog,n);
-const vaoM=gl.createVertexArray();gl.bindVertexArray(vaoM);gl.bindBuffer(gl.ARRAY_BUFFER,bCorner);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.bindVertexArray(null);
+  GFX.upJ(pose);q.tc=GFX.sprite(0);q.tt=GFX.sprite(1)}
 const minis=[],landers=new Map(),MAXM=6,LANDP=QS.has('land')?+QS.get('land'):0.1,MGROW=10;
 const landT=new Float32Array(NJ),gDep=Float32Array.from({length:NJ},()=>12+Math.random()*40);   // when a piece settled at the foot of the page, and how deep in the pile
 // where a seed may land: the empty paper right of the drawing, near the bottom (CSS px)
@@ -316,22 +251,20 @@ function stepMinis(now,dt){let busy=false;
     q.tv+=(WX*0.0012*q.k-q.k*q.th-2*0.15*Math.sqrt(q.k)*q.tv)*dt;q.th+=q.tv*dt;if(q.th>0.5)q.th=0.5;else if(q.th<-0.5)q.th=-0.5;
     if(Math.abs(q.th)<1e-4&&Math.abs(q.tv)<1e-3){q.th=0;q.tv=0}else busy=true;
     if(g<1.1)busy=true;
-    if(q.fade){busy=true;if(now-q.fade>2.5){if(q.tc){gl.deleteTexture(q.tc);gl.deleteTexture(q.tt)}minis.splice(i,1)}}}
+    if(q.fade){busy=true;if(now-q.fade>2.5){if(q.tc)GFX.free(q);minis.splice(i,1)}}}
   return busy}
-function drawMinis(){if(!minis.length)return;const now=performance.now()/1000;
-  gl.viewport(0,0,W,H);gl.useProgram(mprog);gl.bindVertexArray(vaoM);gl.uniform2f(MU.uRes,W,H);
-  gl.uniform1i(MU.uC,5);gl.uniform1i(MU.uTm,6);
+// what to draw for the small dandelions this frame: per plant a stalk (mode 1) and, once grown, its head (mode 0).
+// T = the quad's x axis, y axis and origin in device px; the renderer draws each item on a unit quad.
+function miniDraws(){const out=[];if(!minis.length)return out;const now=performance.now()/1000;
   for(const q of minis){const g=(now-q.t0)/MGROW,gs=Math.min(1,Math.max(0,g/0.22)),gh=Math.min(1.05,Math.max(0,(g-0.18)/0.82));
     const a=q.fade?Math.max(0,1-(now-q.fade)/2.5):1,bx=q.x*DPR,by=q.y*DPR,L=q.L*DPR*gs,R=q.R*DPR,c=Math.cos(q.th+q.lean),sn=Math.sin(q.th+q.lean);
     const hx=bx+sn*L,hy=by-c*L,w=1.3*DPR;
     // stalk: a thin green line from the ground to the head
-    gl.uniform1i(MU.uMode,1);gl.uniform1f(MU.uA,a);gl.uniform4f(MU.uCol,0.25,0.45,0.28,0.85);
-    gl.uniformMatrix3fv(MU.uT,false,[hx-bx,hy-by,0, c*w,sn*w,0, bx-c*w/2,by-sn*w/2,1]);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    out.push({q,mode:1,a,g:gh,T:[hx-bx,hy-by, c*w,sn*w, bx-c*w/2,by-sn*w/2]});
     if(gh>0){const hc=Math.cos(q.th+q.rot),hs=Math.sin(q.th+q.rot),ex=[hc*2*R*q.flip,hs*2*R*q.flip],ey=[-hs*2*R,hc*2*R];
-      gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,q.tc);gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,q.tt);
-      gl.uniform1i(MU.uMode,0);gl.uniform1f(MU.uG,gh);
-      gl.uniformMatrix3fv(MU.uT,false,[ex[0],ex[1],0, ey[0],ey[1],0, hx-(ex[0]+ey[0])/2,hy-(ex[1]+ey[1])/2,1]);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}}
-  gl.bindVertexArray(null);gl.activeTexture(gl.TEXTURE0)}
+      out.push({q,mode:0,a,g:gh,T:[ex[0],ex[1], ey[0],ey[1], hx-(ex[0]+ey[0])/2,hy-(ex[1]+ey[1])/2]})}}
+  return out}
+const STALK=[0.25,0.45,0.28,0.85];
 
 // ================= wind =================
 const m={x:-1e4,y:-1e4,vx:0,vy:0,last:0,in:false};let lastMove=0;
@@ -465,75 +398,12 @@ if(FX){
   const ord=rays.map((r,i)=>i).sort((x,y)=>rays[x].D-rays[y].D);ord.forEach((ri,k)=>rays[ri].v[8]=Math.pow(1-k/(ord.length-1),1.4));   // through the gaps = bright
   rays[rays.length-1].v[8]=rays[rays.length-2].v[8]=1;
   const NR=rays.length,rd=new Float32Array(NR*12);rays.forEach((r,i)=>rd.set(r.v,i*12));
-  const bR=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bR);gl.bufferData(gl.ARRAY_BUFFER,rd,gl.STATIC_DRAW);
-  const rprog=program(`#version 300 es
-precision highp float; layout(location=0) in vec2 corner; layout(location=1) in vec4 r0; layout(location=2) in vec4 r1; layout(location=3) in vec4 r2;
-uniform vec2 uRes; uniform float uK; uniform vec2 uHub; uniform float uT; uniform vec2 uM; uniform float uMin;
-out float vA; out vec3 vC; out float vS; out float vB; out float vW; out float vR; out float vTr; out float vTier; out vec2 vArt;
-const vec2 EXO=vec2(${EX}.,0.);
-void main(){ float ang=r0.x+0.025*sin(uT*0.05+r1.w); vec2 d=vec2(cos(ang),sin(ang)), n=vec2(-d.y,d.x);
-  float len=r0.z*(0.88+0.12*sin(uT*0.11+r1.w*1.7));
-  vR=r0.y+corner.x*len; vec2 p=uHub+d*vR; vArt=p;
-  float sw=uT*0.045, da=abs(mod(ang-sw+3.14159,6.28318)-3.14159), sweep=exp(-da*da*30.);
-  vec2 tm=uM-uHub; float ma=atan(tm.y,tm.x), dm=abs(mod(ang-ma+3.14159,6.28318)-3.14159), near=uMin*exp(-dm*dm*120.)*smoothstep(1100.,150.,length(tm));
-  vB=0.5+0.35*sin(uT*0.31+r1.w*3.1)+1.3*sweep+1.6*near; vB=vB/(1.+0.35*vB);   // soft cap vW=r0.w; vTr=r2.x; vTier=r2.y;
-  float hw=r2.y>1.5?r0.w:(r0.w+12.)*0.5;
-  vec2 px=(p-EXO)*uK+n*corner.y*hw;
-  vec2 c=px/uRes*2.-1.; gl_Position=vec4(c.x,-c.y,0.,1.); vA=corner.x; vS=corner.y; vC=r1.xyz; }`,
-`#version 300 es
-precision highp float; in float vA; in vec3 vC; in float vS; in float vB; in float vW; in float vR; in float vTr; in float vTier; in vec2 vArt; uniform float uDark; uniform vec2 uTitle; out vec4 o;
-void main(){ float along=smoothstep(0.,.25,vA)*pow(1.-vA,1.3);
-  float inside=mix(0.55,1.,smoothstep(200.,700.,vR));   // behind the ink now: it shows through the gaps of the lace
-  float gap=mix(1.,mix(0.12,1.,vTr),smoothstep(380.,620.,vR));
-  gap*=mix(0.35,1.,smoothstep(90.,320.,length((vArt-uTitle)*vec2(1.,1.6))));   // soften near the title, do not empty that side   // past the rim, only light that found a gap stays strong
-  vec3 c;
-  if(vTier>1.5){ float x=abs(vS); c=vC*exp(-x*x*3.5)*along*vB*0.05*gap*mix(.4,1.,inside); }
-  else{ float x=abs(vS)*(vW+12.)*0.5, cw=max(vW*0.5,0.6), core=exp(-x*x/(2.*cw*cw)), halo=exp(-x*x/(2.*1.8*1.8)), pen=exp(-x*x/(2.*4.5*4.5));   // core, halo, wide penumbra
-    float wcore=vTier<0.5?0.8:0.3;
-    c=(vec3(.9,.97,1.)*core*wcore+vC*halo*0.7+vC*pen*0.22)*along*vB*inside*gap; }
-  if(uDark>.5){ o=vec4(c*0.55,0.); } else { float a=clamp(max(c.r,max(c.g,c.b))*.45,0.,1.); o=vec4(vC*.55*a,a); } }`);
-  const sprog=program(`#version 300 es
-precision highp float; layout(location=0) in vec2 corner; out vec2 vP; uniform vec2 uRes;
-void main(){ vec2 u=vec2(corner.x,(corner.y+1.)*.5); vP=u*uRes; gl_Position=vec4(u*2.-1.,0.,1.); }`,
-`#version 300 es
-precision highp float; in vec2 vP; uniform vec2 uRes; uniform float uK; uniform vec2 uHub; uniform float uT; uniform float uDark; out vec4 o;
-const vec2 EXO=vec2(${EX}.,0.);
-const vec3 A1=vec3(.2,.95,.85), A2=vec3(.35,.8,1.), A3=vec3(1.,.72,.3), A4=vec3(1.,.84,.42);
-void main(){ vec2 art=vec2(vP.x,uRes.y-vP.y)/uK+EXO; vec2 q=art-uHub; float r=length(q), ang=atan(q.y,q.x);
-  vec3 acc=vec3(0.);
-  float px=1./(uK*max(r,1.));   // one screen pixel as an angle at this radius
-  for(int k=0;k<4;k++){ float fk=float(k), dir=mod(fk,2.)<1.?1.:-1.;
-    vec3 col=k==0?A1:k==1?A2:k==2?A3:A4;
-    float reach=2600.+fk*700.+400.*sin(uT*0.05+fk*2.);
-    float rad=smoothstep(380.,700.,r)*smoothstep(reach,reach*0.45,r)*(0.8+0.2*sin(r*0.012-uT*0.4+fk*3.));
-    for(int f=0;f<3;f++){ float ff=float(f);   // each wedge = 3 offset facets, each with a crisp 1-px leading edge
-      float lead=-1.1+fk*0.85+uT*0.011*dir+ff*0.035*dir, w=(0.16+0.06*fk)*(1.-ff*0.25);
-      float u=mod((ang-lead)*dir+3.14159,6.28318)-3.14159;
-      if(u<-3.*px||u>w)continue; float t=max(u,0.)/w;
-      float line=exp(-u*u/(2.*px*px*0.6)), body=smoothstep(0.,px,u)*0.26*exp(-t*3.5)*(1.-ff*0.45);
-      acc+=(col*body+(vec3(1.)*0.28+col*0.35)*line*(1.-ff*0.35)*(1.-t))*rad; } }
-  float g1=exp(-r/70.)*0.32, g2=exp(-r*r/(2.*320.*320.))*0.10;
-  acc+=vec3(.6,1.,.85)*g1+vec3(.45,.85,.75)*g2;
-  for(int k=0;k<3;k++){ float fk=float(k), c=fk*2.09+uT*0.02*(1.+fk*.3), da=abs(mod(ang-c+3.14159,6.28318)-3.14159);
-    acc+=mix(A2,A1,fk*.5)*exp(-da*da*2.)*smoothstep(300.,900.,r)*smoothstep(3200.,900.,r)*0.04; }   // faint washes reach the far edge
-  float dith=fract(52.9829189*fract(dot(vP,vec2(.06711056,.00583715))))/255.;
-  if(uDark>.5){ o=vec4(acc+dith,0.); } else { float a=clamp(max(acc.r,max(acc.g,acc.b))*.5,0.,1.); o=vec4(acc*a*.5,a*.6); } }`);
-  const RU={},SU={};for(const n of ['uRes','uK','uHub','uT','uM','uMin','uDark','uTitle'])RU[n]=gl.getUniformLocation(rprog,n);
-  for(const n of ['uRes','uK','uHub','uT','uDark'])SU[n]=gl.getUniformLocation(sprog,n);
-  const vaoR=gl.createVertexArray();gl.bindVertexArray(vaoR);gl.bindBuffer(gl.ARRAY_BUFFER,bCorner);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
-  gl.bindBuffer(gl.ARRAY_BUFFER,bR);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.FLOAT,false,48,0);gl.vertexAttribDivisor(1,1);
-  gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,4,gl.FLOAT,false,48,16);gl.vertexAttribDivisor(2,1);
-  gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,4,gl.FLOAT,false,48,32);gl.vertexAttribDivisor(3,1);gl.bindVertexArray(null);
-  const vaoS=gl.createVertexArray();gl.bindVertexArray(vaoS);gl.bindBuffer(gl.ARRAY_BUFFER,bCorner);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.bindVertexArray(null);
   const dark=THEME?1:0,t0=performance.now()/1000;let mOn=0;
+  Promise.resolve(GFX.fxInit(rd,NR,dark)).catch(e=>console.warn('light layer failed:',e));
+  // this frame's light: time, how awake the pointer is, where the title sits (art px)
   fxDraw=()=>{const t=performance.now()/1000-t0+(QS.has('fxt')?+QS.get('fxt'):40);mOn+=((m.in?1:0)-mOn)*0.08;
-    gl.viewport(0,0,W,H);gl.enable(gl.BLEND);
-    if(dark)gl.blendFunc(gl.ONE,gl.ONE);else gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-    gl.useProgram(sprog);gl.bindVertexArray(vaoS);gl.uniform2f(SU.uRes,W,H);gl.uniform1f(SU.uK,K);gl.uniform2f(SU.uHub,HUB.x,HUB.y);gl.uniform1f(SU.uT,t);gl.uniform1f(SU.uDark,dark);
-    gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
-    gl.useProgram(rprog);gl.bindVertexArray(vaoR);gl.uniform2f(RU.uRes,W,H);gl.uniform1f(RU.uK,K);gl.uniform2f(RU.uHub,HUB.x,HUB.y);gl.uniform1f(RU.uT,t);
-    gl.uniform2f(RU.uM,m.x,m.y);gl.uniform1f(RU.uMin,mOn);gl.uniform1f(RU.uDark,dark);{const tb=document.querySelector('h1,.title,header')?.getBoundingClientRect();const tx=tb?tb.left+tb.width/2:innerWidth-120,ty=tb?tb.top+tb.height/2:40;gl.uniform2f(RU.uTitle,tx*DPR/K+EX,ty*DPR/K)}
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,NR);gl.bindVertexArray(null)}}
+    const tb=document.querySelector('h1,.title,header')?.getBoundingClientRect();const tx=tb?tb.left+tb.width/2:innerWidth-120,ty=tb?tb.top+tb.height/2:40;
+    return {t,mOn,mx:m.x,my:m.y,tx:tx*DPR/K+EX,ty:ty*DPR/K}}}
 
 // ================= paper tone by time of day =================
 // The paper takes a slightly different tone through the day: cool in the morning, warm in the
@@ -625,13 +495,398 @@ function frame(){
   if(any||moving||dirty){moving=any;if(dirty)dirty--;render()}   // still picture: nothing to redraw
   requestAnimationFrame(frame);
 }
-function render(){
-  for(const q of minis)if(!q.tc)buildMini(q);
-  gl.bindTexture(gl.TEXTURE_2D,texJ);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,JTW,JTH,gl.RGBA,gl.FLOAT,jd);
-  if(FX){gl.viewport(0,0,W,H);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);fxDraw();drawArt(W,H,K,0,0,texInk,true)}   // light sits behind the ink
-  else drawArt(W,H,K,0,0,texInk);
-  drawMinis();
+function render(){for(const q of minis)if(!q.tc)buildMini(q);GFX.render(FX?fxDraw():null,miniDraws())}
+requestAnimationFrame(frame);
+
+// test hook: copy a small part of the real screen buffer, shown enlarged with hard pixel edges
+async function peek(cx,cy,w,h,z){render();const o=await GFX.read(cx,cy,w,h);   // rows top first, premultiplied RGBA
+  const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d'),id=x.createImageData(w,h);
+  const bg=[245,239,228];for(let y=0;y<h;y++)for(let i=0;i<w;i++){const b=(y*w+i)*4,k=255-o[b+3];for(let q=0;q<3;q++)id.data[b+q]=o[b+q]+bg[q]*k/255;id.data[b+3]=255}
+  x.putImageData(id,0,0);let v=document.getElementById('peek');if(!v){v=document.createElement('img');v.id='peek';document.body.appendChild(v)}
+  v.src=c.toDataURL();v.style.cssText=`position:fixed;right:0;top:0;width:${w*z}px;height:${h*z}px;image-rendering:pixelated;z-index:9;border:1px solid #000`}
+window.__dand={get backend(){return GFX.name},read:(x,y,w,h)=>{render();return GFX.read(x,y,w,h)},async bench(n=60){await GFX.read(0,0,1,1);const t=performance.now();for(let i=0;i<n;i++)render();await GFX.read(0,0,1,1);return (performance.now()-t)/n},fly(){const o=[];for(let j=0;j<NJ&&o.length<6;j++)if(jst[j]===1){const f=j*10;o.push([Math.round(jf[f]),Math.round(jf[f+1]),+landT[j].toFixed(1),+jd[j*4+3].toFixed(2)])}return {o,ground:Math.round(innerHeight*DPR/K),right:Math.round(innerWidth*DPR/K+EX),fps:Math.round(fps)}},seed(n){const now=performance.now()/1000;for(let i=0;i<n;i++){const s=pickLanding();if(s)spawnMini(s,now-MGROW)}dirty=3;return minis.length},shape(){let none=0,short=0,hidden=0;for(let j=0;j<NJ;j++){if(jst[j]===5)none++;if(gS[j]>0&&gS[j]<0.99)short++;if(aS[j]===0&&jst[j]!==5)hidden++}return {none,short,hidden}},peek,segments:NS,joints:NJ,worst(){let b=-1,d=0;for(let j=0;j<NJ;j++){const e=Math.hypot(jd[j*4]-jrx[j],jd[j*4+1]-jry[j]);if(e>d){d=e;b=j}}return{j:b,d,p:jpar[b],st:jst[b],px:jpx[b],w:jd[b*4+3],mv:jmv[b],awake,flying}},flashes(){let n=0;for(let j=0;j<NJ;j++)if(jst[j]===2&&jd[j*4+3]>0)n++;return n},growCurve(){const o=[];let tot=0;for(let j=0;j<NJ;j++)tot+=jpx[j]-(0);const own=new Float32Array(NJ);for(let j=0;j<NJ;j++)own[j]=jpx[j];for(let j=0;j<NJ;j++)if(jpar[j]>=0)own[jpar[j]]-=jpx[j];let T=0;for(let j=0;j<NJ;j++)T+=own[j];const sec=[0.25,0.5,1,2,3,4,6,8,10,12,14,16],done=[],started=[];for(const t of sec){const x=Math.min(1,t/GROW)*256,i=Math.min(255,x|0),f=QT[i]+(QT[i+1]-QT[i])*(x-i);let d=0,st=0;for(let j=0;j<NJ;j++){if(jt0[j]+jdur[j]<=f)d+=own[j];if(jt0[j]<=f)st+=own[j]}done.push(Math.round(100*d/T));started.push(Math.round(100*st/T))}return{sec,started,done}},regrowInfo(only){const out=[];const now=performance.now()/1000;for(let r=0;r<NJ;r++){if(jst[r]!==3||jpx[r]<150||(only!==undefined&&r!==only))continue;let n=0,full=0,vis=0;const inS=new Uint8Array(NJ);inS[r]=1;for(let j=r;j<NJ;j++){if(j>r&&!(jpar[j]>=0&&inS[jpar[j]]))continue;inS[j]=1;n++;const a=jd[j*4+3];if(a>0.99)full++;if(a>0.01)vis++}out.push({span:+(subEnd[r]-jt0[r]).toFixed(0),dur:+rgRate[r].toFixed(1),own:+(jt0[r]+jdur[r]-jt0[r]).toFixed(0),r,px:jpx[r],t:+(now-jt[r]).toFixed(1),visible:+(vis/n).toFixed(2),full:+(full/n).toFixed(2)})}return only!==undefined?out:out.slice(0,3)},stats(){const c=[0,0,0,0,0],px=[0,0,0,0,0];let big=0;for(let j=0;j<NJ;j++)if(jst[j]){c[jst[j]]++;px[jst[j]]+=jpx[j];big=Math.max(big,jpx[j])}return{count:c,pixels:px,biggest:big,flying}},get maxMove(){let d=0;for(let j=0;j<NJ;j++)d=Math.max(d,Math.hypot(jd[j*4]-jrx[j],jd[j*4+1]-jry[j]));return d},get maxAngle(){let a=0;for(let j=0;j<NJ;j++)a=Math.max(a,Math.abs(jo[j]));return a},links:LINKS,minis,get K(){return K},get fps(){return fps},get simMs(){return simMs},blow};
+
+// ================= WebGPU renderer =================
+// The same drawing as the WebGL2 renderer, pass for pass: hairline segments bent by their joints, the small
+// dandelions as mipmapped pictures, and the ?fx=light test layer behind the ink. Shaders are WGSL ports of
+// the GLSL ones; ?gl=1 shows the WebGL2 path for comparison.
+async function makeGPU(){
+const adapter=await navigator.gpu.requestAdapter();if(!adapter)return null;
+const TS_ON=QS.has('gputime')&&adapter.features.has('timestamp-query');   // ?gputime=1: GPU ms per pass in __dand.gpuMs
+const dev=await adapter.requestDevice(TS_ON?{requiredFeatures:['timestamp-query']}:{});
+dev.pushErrorScope('validation');
+const ctx=cv.getContext('webgpu');if(!ctx)return null;
+const FMT=navigator.gpu.getPreferredCanvasFormat(),SFMT='rgba8unorm';
+ctx.configure({device:dev,format:FMT,alphaMode:'premultiplied',usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
+const T2=GPUTextureUsage,BU=GPUBufferUsage,VS=GPUShaderStage.VERTEX,FS=GPUShaderStage.FRAGMENT;
+function tex(fmt,w,h,data,bpp,extra=0){const t=dev.createTexture({size:[w,h],format:fmt,usage:T2.TEXTURE_BINDING|T2.COPY_DST|extra});
+  if(data)dev.queue.writeTexture({texture:t},data,{bytesPerRow:w*bpp},[w,h]);return t}
+function buf(usage,data,size){const b=dev.createBuffer({size:size??data.byteLength,usage:usage|BU.COPY_DST});if(data)dev.queue.writeBuffer(b,0,data);return b}
+const PRE={color:{srcFactor:'one',dstFactor:'one-minus-src-alpha'},alpha:{srcFactor:'one',dstFactor:'one-minus-src-alpha'}};
+const ADD={color:{srcFactor:'one',dstFactor:'one'},alpha:{srcFactor:'one',dstFactor:'one'}};
+async function mod(code){const m=dev.createShaderModule({code});const ci=await m.getCompilationInfo();
+  const er=ci.messages.filter(x=>x.type==='error');if(er.length)throw new Error(er.map(x=>x.lineNum+': '+x.message).join('\n'));return m}
+const QUAD=`fn corner(vi:u32)->vec2f{ return vec2f(f32(vi/2u),f32(vi%2u)*2.-1.); }   // the GL strip (0,-1)(0,1)(1,-1)(1,1)`;
+
+// ---- the drawing: one quad per ink segment ----
+// A compute pass bends every segment once per frame (both ends, in artwork px); the vertex shader then only
+// reads the result. In WebGL2 the vertex shader repeats that work for each of a quad's 4 corners.
+const SEG=`const EXO=vec2f(${EX}.,0.);
+const TW=${TW}; const TS=${TS}; const TROWS=${TROWS}; const IW=${IW}; const JTW=${JTW};
+fn pix(i:u32)->vec2i{ return vec2i(i32(i)%IW,i32(i)/IW); }`;
+const bendM=await mod(`${SEG}
+@group(0) @binding(0) var tJOf:texture_2d<u32>;
+@group(0) @binding(1) var tJ:texture_2d<f32>;
+@group(0) @binding(2) var tJR:texture_2d<f32>;
+@group(0) @binding(3) var tTile:texture_2d<f32>;
+@group(0) @binding(4) var<storage,read> prs:array<vec2u>;
+@group(0) @binding(5) var<storage,read_write> ab:array<vec4f>;
+@group(0) @binding(6) var<storage,read_write> al:array<f32>;
+struct Bent{p:vec2f,c:vec2f,ja:f32};
+// a pixel moves with its joint: turned by the joint's total angle about the joint's rest point
+fn bend(p:vec2f,q:vec2i,c:vec2f)->Bent{ let j=i32(textureLoad(tJOf,q,0).r); let jc=vec2i(j%JTW,j/JTW);
+  let S=textureLoad(tJ,jc,0); let R=textureLoad(tJR,jc,0).xy; let cr=cos(S.z); let sr=sin(S.z); let M=mat2x2f(cr,sr,-sr,cr);
+  return Bent(S.xy+M*(p-R),S.xy+M*(c-R),S.w); }
+struct Placed{p:vec2f,al:f32};
+fn place(p:vec2f,q:vec2i,t:i32)->Placed{
+  let tc=vec2i(t%128,t/128); let A=textureLoad(tTile,tc,0); let B=textureLoad(tTile,tc+vec2i(0,TROWS),0);
+  let c=(vec2f(f32(t%TW),f32(t/TW))+.5)*f32(TS);
+  if(A.w>.5){ let cr=cos(A.z); let sr=sin(A.z); let r=p-c; return Placed(A.xy+vec2f(r.x*cr-r.y*sr,r.x*sr+r.y*cr),B.y); }
+  let b=bend(p,q,c); return Placed(b.c+(b.p-b.c)*B.x,B.y*b.ja); }
+@compute @workgroup_size(256) fn main(@builtin(global_invocation_id) g:vec3u){
+  let i=g.x; if(i>=arrayLength(&al)){ return; }
+  let pr=prs[i]; let qa=pix(pr.x); let qb=pix(pr.y);
+  let pa=vec2f(qa)+.5; let pb=vec2f(qb)+.5; let mid=(pa+pb)*.5;
+  let t=i32(mid.y)/TS*TW+i32(mid.x)/TS;
+  let PA=place(pa,qa,t); let PB=place(pb,qa,t);   // both ends ride the first pixel's joint, as in the GLSL
+  ab[i]=vec4f(PA.p,PB.p); al[i]=PB.al; }`);
+const artM=await mod(`${QUAD}
+${SEG}
+struct U{res:vec2f,k:f32,w:f32,off:vec2f};
+@group(0) @binding(0) var<uniform> u:U;
+@group(0) @binding(1) var tInk:texture_2d<f32>;
+struct V{@builtin(position) pos:vec4f,@location(0) c:vec4f,@location(1) s:f32,@location(2) h:f32};
+@vertex fn vs(@builtin(vertex_index) vi:u32,@location(0) pr:vec2u,@location(1) AB:vec4f,@location(2) sal:f32)->V{
+  let cn=corner(vi); let qa=pix(pr.x); let qb=pix(pr.y);
+  let a=(AB.xy-EXO-u.off)*u.k; let b=(AB.zw-EXO-u.off)*u.k;
+  let d=b-a; let l=length(d); var dir=vec2f(1.,0.); if(l>1e-4){ dir=d/l; } let n=vec2f(-dir.y,dir.x);
+  let h=u.w*.5+1.;
+  let p=mix(a,b,cn.x)+dir*(cn.x*2.-1.)*u.w*.5+n*cn.y*h;
+  var o:V; o.s=cn.y*h; o.h=u.w*.5; o.c=mix(textureLoad(tInk,qa,0),textureLoad(tInk,qb,0),cn.x)*sal;
+  let c=p/u.res*2.-1.; o.pos=vec4f(c.x,-c.y,0.,1.); return o; }
+@fragment fn fs(i:V)->@location(0) vec4f{ let a=clamp(i.h+.5-abs(i.s),0.,1.)*min(1.,i.h*2.); if(a*i.c.a<.003){ discard; } return i.c*a; }`);
+const CS=GPUShaderStage.COMPUTE,uf={sampleType:'unfilterable-float'},ro={type:'read-only-storage'};
+const bendL=dev.createBindGroupLayout({entries:[{binding:0,visibility:CS,texture:{sampleType:'uint'}},{binding:1,visibility:CS,texture:uf},
+  {binding:2,visibility:CS,texture:uf},{binding:3,visibility:CS,texture:uf},{binding:4,visibility:CS,buffer:ro},
+  {binding:5,visibility:CS,buffer:{type:'storage'}},{binding:6,visibility:CS,buffer:{type:'storage'}}]});
+const bendP=dev.createComputePipeline({layout:dev.createPipelineLayout({bindGroupLayouts:[bendL]}),compute:{module:bendM,entryPoint:'main'}});
+const artL=dev.createBindGroupLayout({entries:[{binding:0,visibility:VS,buffer:{}},{binding:1,visibility:VS,texture:uf}]});
+const artPipe=fmt=>dev.createRenderPipeline({layout:dev.createPipelineLayout({bindGroupLayouts:[artL]}),
+  vertex:{module:artM,entryPoint:'vs',buffers:[{arrayStride:8,stepMode:'instance',attributes:[{shaderLocation:0,offset:0,format:'uint32x2'}]},
+    {arrayStride:16,stepMode:'instance',attributes:[{shaderLocation:1,offset:0,format:'float32x4'}]},
+    {arrayStride:4,stepMode:'instance',attributes:[{shaderLocation:2,offset:0,format:'float32'}]}]},fragment:{module:artM,entryPoint:'fs',targets:[{format:fmt,blend:PRE}]},primitive:{topology:'triangle-strip'}});
+const artP=artPipe(FMT),artPS=FMT===SFMT?artP:artPipe(SFMT);
+const bPairs=buf(BU.STORAGE|BU.VERTEX,pairs.subarray(0,cnt)),bAB=buf(BU.STORAGE|BU.VERTEX,null,NS*16),bAl=buf(BU.STORAGE|BU.VERTEX,null,NS*4);
+const texInk=tex('rgba8unorm',IW,IH,ink,4),texTInk=tex('rgba8unorm',IW,IH,tink,4),texJOf=tex('r32uint',IW,IH,jOf,4);
+const texJ=tex('rgba32float',JTW,JTH,jd,16),texJR=tex('rgba32float',JTW,JTH,jr,16),texTile=tex('rgba32float',128,TROWS*2,tileData,16);
+const uMain=buf(BU.UNIFORM,null,32),uSpr=buf(BU.UNIFORM,null,32);
+const bgBend=dev.createBindGroup({layout:bendL,entries:[{binding:0,resource:texJOf.createView()},{binding:1,resource:texJ.createView()},
+  {binding:2,resource:texJR.createView()},{binding:3,resource:texTile.createView()},{binding:4,resource:{buffer:bPairs}},
+  {binding:5,resource:{buffer:bAB}},{binding:6,resource:{buffer:bAl}}]});
+const artBG=(ub,ink)=>dev.createBindGroup({layout:artL,entries:[{binding:0,resource:{buffer:ub}},{binding:1,resource:ink.createView()}]});
+const bgMain=artBG(uMain,texInk),bgSpr=[artBG(uSpr,texInk),artBG(uSpr,texTInk)];
+const artU=(ub,w,h,k,ox,oy)=>dev.queue.writeBuffer(ub,0,new Float32Array([w,h,k,lineW(k),ox,oy,0,0]));
+let tq=null;if(TS_ON){const qs=dev.createQuerySet({type:'timestamp',count:4});tq={qs,res:dev.createBuffer({size:32,usage:BU.QUERY_RESOLVE|BU.COPY_SRC}),
+  rd:dev.createBuffer({size:32,usage:BU.COPY_DST|BU.MAP_READ}),busy:false,acc:[0,0],n:0,main:false}}
+const tsw=(a,b)=>tq&&tq.main?{querySet:tq.qs,beginningOfPassWriteIndex:a,endOfPassWriteIndex:b}:undefined;
+function tsRead(enc){if(!tq||!tq.main||tq.busy)return;enc.resolveQuerySet(tq.qs,0,4,tq.res,0);enc.copyBufferToBuffer(tq.res,0,tq.rd,0,32);tq.busy=true;
+  dev.queue.onSubmittedWorkDone().then(()=>tq.rd.mapAsync(GPUMapMode.READ)).then(()=>{const t=new BigInt64Array(tq.rd.getMappedRange());
+    tq.acc[0]+=Number(t[1]-t[0])/1e6;tq.acc[1]+=Number(t[3]-t[2])/1e6;tq.n++;tq.rd.unmap();tq.busy=false;
+    window.__gpuMs={bend:+(tq.acc[0]/tq.n).toFixed(3),draw:+(tq.acc[1]/tq.n).toFixed(3),frames:tq.n}})}
+function bendSegs(enc){const c=enc.beginComputePass({timestampWrites:tsw(0,1)});c.setPipeline(bendP);c.setBindGroup(0,bgBend);c.dispatchWorkgroups(Math.ceil(NS/256));c.end()}
+function drawArt(pass,pipe,bg){pass.setPipeline(pipe);pass.setBindGroup(0,bg);pass.setVertexBuffer(0,bPairs);pass.setVertexBuffer(1,bAB);pass.setVertexBuffer(2,bAl);pass.draw(4,NS)}
+
+// ---- small dandelions: the drawing rendered once into a 512 px picture with mipmaps ----
+const LV=Math.log2(SPR)+1;
+const mipM=await mod(`@group(0) @binding(0) var s:sampler; @group(0) @binding(1) var t:texture_2d<f32>;
+struct V{@builtin(position) pos:vec4f,@location(0) uv:vec2f};
+@vertex fn vs(@builtin(vertex_index) vi:u32)->V{ let p=vec2f(f32((vi<<1u)&2u),f32(vi&2u)); var o:V; o.pos=vec4f(p*2.-1.,0.,1.); o.uv=vec2f(p.x,1.-p.y); return o; }
+@fragment fn fs(i:V)->@location(0) vec4f{ return textureSampleLevel(t,s,i.uv,0.); }`);   // linear between 4 texels = the 2x2 average
+const mipP=dev.createRenderPipeline({layout:'auto',vertex:{module:mipM,entryPoint:'vs'},fragment:{module:mipM,entryPoint:'fs',targets:[{format:SFMT}]}});
+const linS=dev.createSampler({minFilter:'linear',magFilter:'linear',mipmapFilter:'linear'});
+function sprite(w){const t=dev.createTexture({size:[SPR,SPR],format:SFMT,mipLevelCount:LV,usage:T2.TEXTURE_BINDING|T2.RENDER_ATTACHMENT});
+  artU(uSpr,SPR,SPR,SK,SX0-EX,SY0);
+  const enc=dev.createCommandEncoder();bendSegs(enc);
+  let pass=enc.beginRenderPass({colorAttachments:[{view:t.createView({baseMipLevel:0,mipLevelCount:1}),clearValue:[0,0,0,0],loadOp:'clear',storeOp:'store'}]});
+  drawArt(pass,artPS,bgSpr[w]);pass.end();
+  for(let l=1;l<LV;l++){const bg=dev.createBindGroup({layout:mipP.getBindGroupLayout(0),entries:[{binding:0,resource:linS},{binding:1,resource:t.createView({baseMipLevel:l-1,mipLevelCount:1})}]});
+    pass=enc.beginRenderPass({colorAttachments:[{view:t.createView({baseMipLevel:l,mipLevelCount:1}),loadOp:'clear',clearValue:[0,0,0,0],storeOp:'store'}]});
+    pass.setPipeline(mipP);pass.setBindGroup(0,bg);pass.draw(3);pass.end()}
+  dev.queue.submit([enc.finish()]);return t}
+const miniM=await mod(`${QUAD}
+struct M{c0:vec2f,c1:vec2f,c2:vec2f,res:vec2f,col:vec4f,g:f32,a:f32,mode:f32,pad:f32};
+@group(0) @binding(0) var<uniform> u:M;
+@group(0) @binding(1) var tC:texture_2d<f32>;
+@group(0) @binding(2) var tTm:texture_2d<f32>;
+@group(0) @binding(3) var sm:sampler;
+struct V{@builtin(position) pos:vec4f,@location(0) uv:vec2f};
+@vertex fn vs(@builtin(vertex_index) vi:u32)->V{ let cn=corner(vi); let uv=vec2f(cn.x,(cn.y+1.)*.5);
+  let p=u.c0*uv.x+u.c1*uv.y+u.c2; let c=p/u.res*2.-1.; var o:V; o.uv=uv; o.pos=vec4f(c.x,-c.y,0.,1.); return o; }
+@fragment fn fs(i:V)->@location(0) vec4f{
+  let c=textureSample(tC,sm,i.uv); let t=textureSample(tTm,sm,i.uv);   // picture rows run top down here, so no flip
+  if(u.mode>.5){ let e=1.-abs(i.uv.y*2.-1.); return u.col*u.a*clamp(e*2.5,0.,1.); }   // the stalk
+  var p=1.; if(t.a>.004){ p=t.r/t.a; }
+  let vis=clamp((u.g-p)/.05+1.,0.,1.); let m=smoothstep(1.,.78,length(i.uv-.5)*2.);
+  return c*vis*m*u.a; }`);
+const miniL=dev.createBindGroupLayout({entries:[{binding:0,visibility:VS|FS,buffer:{hasDynamicOffset:true,minBindingSize:64}},
+  {binding:1,visibility:FS,texture:{}},{binding:2,visibility:FS,texture:{}},{binding:3,visibility:FS,sampler:{}}]});
+const miniP=dev.createRenderPipeline({layout:dev.createPipelineLayout({bindGroupLayouts:[miniL]}),vertex:{module:miniM,entryPoint:'vs'},
+  fragment:{module:miniM,entryPoint:'fs',targets:[{format:FMT,blend:PRE}]},primitive:{topology:'triangle-strip'}});
+const MSLOT=256,MMAX=32,uMini=buf(BU.UNIFORM,null,MSLOT*MMAX),miniData=new Float32Array(MSLOT/4*MMAX);
+
+// ---- ?fx=light test layer ----
+let fx=null,clear=[0,0,0,0];
+async function fxInit(rd,NR,dark){
+  // On a dark theme the light is added with alpha 0 (colour above alpha). WebGL's page compositing adds that
+  // onto the background, but WebGPU's premultiplied canvas may not, so here the canvas starts from the theme
+  // colour itself (opaque) and the light is added onto it: the same sum, in valid colours.
+  if(dark){const h=THEME[0];clear=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255).concat(1)}
+  const FH=`struct F{res:vec2f,hub:vec2f,m:vec2f,title:vec2f,k:f32,t:f32,mn:f32,dark:f32};
+@group(0) @binding(0) var<uniform> u:F;
+const EXO=vec2f(${EX}.,0.);`;
+  const rM=await mod(`${QUAD}
+${FH}
+struct V{@builtin(position) pos:vec4f,@location(0) a:f32,@location(1) c:vec3f,@location(2) s:f32,@location(3) b:f32,@location(4) r:f32,@location(5) art:vec2f};
+@vertex fn vs(@builtin(vertex_index) vi:u32,@location(0) r0:vec4f,@location(1) r1:vec4f,@location(2) r2:vec4f)->V{ let cn=corner(vi);
+  let ang=r0.x+0.025*sin(u.t*0.05+r1.w); let d=vec2f(cos(ang),sin(ang)); let n=vec2f(-d.y,d.x);
+  let len=r0.z*(0.88+0.12*sin(u.t*0.11+r1.w*1.7));
+  var o:V; o.r=r0.y+cn.x*len; let p=u.hub+d*o.r; o.art=p;
+  let sw=u.t*0.045; let da=abs(((ang-sw+3.14159)-6.28318*floor((ang-sw+3.14159)/6.28318))-3.14159); let sweep=exp(-da*da*30.);
+  let tm=u.m-u.hub; let ma=atan2(tm.y,tm.x); let x=ang-ma+3.14159; let dm=abs((x-6.28318*floor(x/6.28318))-3.14159);
+  let near=u.mn*exp(-dm*dm*120.)*smoothstep(1100.,150.,length(tm));
+  var b=0.5+0.35*sin(u.t*0.31+r1.w*3.1)+1.3*sweep+1.6*near; o.b=b/(1.+0.35*b);   // soft cap
+  var hw=(r0.w+12.)*0.5; if(r2.y>1.5){ hw=r0.w; }
+  let px=(p-EXO)*u.k+n*cn.y*hw;
+  let c=px/u.res*2.-1.; o.pos=vec4f(c.x,-c.y,0.,1.); o.a=cn.x; o.s=cn.y; o.c=r1.xyz; return o; }
+// The GLSL version never assigns its width, gap and tier varyings (a comment swallowed that line), so they
+// read 0 there. They are 0 here too, so the test layer looks the same on both renderers.
+const vW=0.; const vTr=0.; const vTier=0.;
+@fragment fn fs(i:V)->@location(0) vec4f{ let along=smoothstep(0.,.25,i.a)*pow(1.-i.a,1.3);
+  let inside=mix(0.55,1.,smoothstep(200.,700.,i.r));
+  var gap=mix(1.,mix(0.12,1.,vTr),smoothstep(380.,620.,i.r));
+  gap*=mix(0.35,1.,smoothstep(90.,320.,length((i.art-u.title)*vec2f(1.,1.6))));
+  var c:vec3f;
+  if(vTier>1.5){ let x=abs(i.s); c=i.c*exp(-x*x*3.5)*along*i.b*0.05*gap*mix(.4,1.,inside); }
+  else{ let x=abs(i.s)*(vW+12.)*0.5; let cw=max(vW*0.5,0.6); let core=exp(-x*x/(2.*cw*cw)); let halo=exp(-x*x/(2.*1.8*1.8)); let pen=exp(-x*x/(2.*4.5*4.5));
+    var wcore=0.3; if(vTier<0.5){ wcore=0.8; }
+    c=(vec3f(.9,.97,1.)*core*wcore+i.c*halo*0.7+i.c*pen*0.22)*along*i.b*inside*gap; }
+  if(u.dark>.5){ return vec4f(c*0.55,0.); }
+  let a=clamp(max(c.r,max(c.g,c.b))*.45,0.,1.); return vec4f(i.c*.55*a,a); }`);
+  const sM=await mod(`${FH}
+const A1=vec3f(.2,.95,.85); const A2=vec3f(.35,.8,1.); const A3=vec3f(1.,.72,.3); const A4=vec3f(1.,.84,.42);
+fn wrapPi(x:f32)->f32{ let y=x+3.14159; return (y-6.28318*floor(y/6.28318))-3.14159; }
+@vertex fn vs(@builtin(vertex_index) vi:u32)->@builtin(position) vec4f{ let p=vec2f(f32((vi<<1u)&2u),f32(vi&2u)); return vec4f(p*2.-1.,0.,1.); }
+@fragment fn fs(@builtin(position) fc:vec4f)->@location(0) vec4f{
+  let vP=vec2f(fc.x,u.res.y-fc.y);   // GL's pixel position (y from the bottom), so the dither matches too
+  let art=fc.xy/u.k+EXO; let q=art-u.hub; let r=length(q); let ang=atan2(q.y,q.x);
+  var acc=vec3f(0.);
+  let px=1./(u.k*max(r,1.));
+  for(var k=0;k<4;k++){ let fk=f32(k); var dir=-1.; if(fk-2.*floor(fk/2.)<1.){ dir=1.; }
+    var col=A4; if(k==0){ col=A1; } else if(k==1){ col=A2; } else if(k==2){ col=A3; }
+    let reach=2600.+fk*700.+400.*sin(u.t*0.05+fk*2.);
+    let rad=smoothstep(380.,700.,r)*smoothstep(reach,reach*0.45,r)*(0.8+0.2*sin(r*0.012-u.t*0.4+fk*3.));
+    for(var f=0;f<3;f++){ let ff=f32(f);
+      let lead=-1.1+fk*0.85+u.t*0.011*dir+ff*0.035*dir; let w=(0.16+0.06*fk)*(1.-ff*0.25);
+      let uu=wrapPi((ang-lead)*dir);
+      if(uu<-3.*px||uu>w){ continue; } let t=max(uu,0.)/w;
+      let line=exp(-uu*uu/(2.*px*px*0.6)); let body=smoothstep(0.,px,uu)*0.26*exp(-t*3.5)*(1.-ff*0.45);
+      acc+=(col*body+(vec3f(1.)*0.28+col*0.35)*line*(1.-ff*0.35)*(1.-t))*rad; } }
+  let g1=exp(-r/70.)*0.32; let g2=exp(-r*r/(2.*320.*320.))*0.10;
+  acc+=vec3f(.6,1.,.85)*g1+vec3f(.45,.85,.75)*g2;
+  for(var k=0;k<3;k++){ let fk=f32(k); let c=fk*2.09+u.t*0.02*(1.+fk*.3); let da=abs(wrapPi(ang-c));
+    acc+=mix(A2,A1,fk*.5)*exp(-da*da*2.)*smoothstep(300.,900.,r)*smoothstep(3200.,900.,r)*0.04; }
+  let dith=fract(52.9829189*fract(dot(vP,vec2f(.06711056,.00583715))))/255.;
+  if(u.dark>.5){ return vec4f(acc+dith,0.); }
+  let a=clamp(max(acc.r,max(acc.g,acc.b))*.5,0.,1.); return vec4f(acc*a*.5,a*.6); }`);
+  const bl=dark?ADD:PRE,fL=dev.createBindGroupLayout({entries:[{binding:0,visibility:VS|FS,buffer:{}}]}),pl=dev.createPipelineLayout({bindGroupLayouts:[fL]});
+  const rP=dev.createRenderPipeline({layout:pl,vertex:{module:rM,entryPoint:'vs',buffers:[{arrayStride:48,stepMode:'instance',attributes:[
+      {shaderLocation:0,offset:0,format:'float32x4'},{shaderLocation:1,offset:16,format:'float32x4'},{shaderLocation:2,offset:32,format:'float32x4'}]}]},
+    fragment:{module:rM,entryPoint:'fs',targets:[{format:FMT,blend:bl}]},primitive:{topology:'triangle-strip'}});
+  const sP=dev.createRenderPipeline({layout:pl,vertex:{module:sM,entryPoint:'vs'},fragment:{module:sM,entryPoint:'fs',targets:[{format:FMT,blend:bl}]}});
+  const ub=buf(BU.UNIFORM,null,48),bg=dev.createBindGroup({layout:fL,entries:[{binding:0,resource:{buffer:ub}}]}),bR=buf(BU.VERTEX,rd);
+  fx=(pass,f)=>{dev.queue.writeBuffer(ub,0,new Float32Array([W,H,HUB.x,HUB.y,f.mx,f.my,f.tx,f.ty,K,f.t,f.mOn,dark]));
+    pass.setBindGroup(0,bg);pass.setPipeline(sP);pass.draw(3);pass.setPipeline(rP);pass.setVertexBuffer(0,bR);pass.draw(4,NR)}}
+
+const err=await dev.popErrorScope();if(err)throw new Error(err.message);
+dev.lost.then(i=>{if(i.reason!=='destroyed')console.warn('WebGPU device lost:',i.message)});
+dev.addEventListener('uncapturederror',e=>console.warn('WebGPU:',e.error.message));
+return {name:'webgpu',
+  upJ:a=>dev.queue.writeTexture({texture:texJ},a,{bytesPerRow:JTW*16},[JTW,JTH]),
+  fxInit,sprite,
+  free:q=>{q.tc.destroy();q.tt.destroy();q.bg=null},
+  render(f,md){this.upJ(jd);artU(uMain,W,H,K,0,0);
+    if(tq)tq.main=!tq.busy;const enc=dev.createCommandEncoder();bendSegs(enc);const pass=enc.beginRenderPass({timestampWrites:tsw(2,3),colorAttachments:[{view:ctx.getCurrentTexture().createView(),clearValue:f&&fx?clear:[0,0,0,0],loadOp:'clear',storeOp:'store'}]});
+    if(f&&fx)fx(pass,f);   // light sits behind the ink
+    drawArt(pass,artP,bgMain);
+    if(md.length){pass.setPipeline(miniP);
+      md.slice(0,MMAX).forEach((d,i)=>{const q=d.q,o=i*MSLOT/4,T=d.T;
+        if(!q.bg)q.bg=dev.createBindGroup({layout:miniL,entries:[{binding:0,resource:{buffer:uMini,size:64}},{binding:1,resource:q.tc.createView()},{binding:2,resource:q.tt.createView()},{binding:3,resource:linS}]});
+        miniData.set([T[0],T[1],T[2],T[3],T[4],T[5],W,H,...STALK,d.g,d.a,d.mode,0],o);
+        pass.setBindGroup(0,q.bg,[i*MSLOT]);pass.draw(4)});
+      dev.queue.writeBuffer(uMini,0,miniData,0,Math.min(md.length,MMAX)*MSLOT/4)}
+    pass.end();tsRead(enc);if(tq)tq.main=false;dev.queue.submit([enc.finish()])},
+  // a part of the last frame, rows top first, RGBA premultiplied (same as the WebGL2 renderer's read)
+  async read(cx,cy,w,h){const bpr=Math.ceil(w*4/256)*256,b=dev.createBuffer({size:bpr*h,usage:BU.COPY_DST|BU.MAP_READ}),enc=dev.createCommandEncoder();
+    enc.copyTextureToBuffer({texture:ctx.getCurrentTexture(),origin:[cx,cy]},{buffer:b,bytesPerRow:bpr},[w,h]);dev.queue.submit([enc.finish()]);
+    await b.mapAsync(GPUMapMode.READ);const s=new Uint8Array(b.getMappedRange()),o=new Uint8Array(w*h*4),bgr=FMT==='bgra8unorm';
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*bpr+x*4,j=(y*w+x)*4;o[j]=s[i+(bgr?2:0)];o[j+1]=s[i+1];o[j+2]=s[i+(bgr?0:2)];o[j+3]=s[i+3]}
+    b.unmap();b.destroy();return o}}
 }
+
+// pick the renderer: WebGPU first; if it is missing or fails to start, a fresh canvas with WebGL2
+async function makeRenderer(){
+  if(WANT_GPU){try{const r=await makeGPU();if(r)return r}catch(e){console.warn('WebGPU failed, using WebGL2:',e)}
+    const n=cv.cloneNode();cv.replaceWith(n);cv=n}
+  return makeGL()}
+function lineW(k){return LW==='auto'?Math.max(1,0.94*k):LW==='k'?k:+LW}   // line width in device px
+
+// ================= WebGL2 renderer (fallback) =================
+function makeGL(){
+const gl=cv.getContext('webgl2',{antialias:false,alpha:true,premultipliedAlpha:true});
+function sh(t,s){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(o);return o}
+function program(vs,fs){const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,vs));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,fs));gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw gl.getProgramInfoLog(p);return p}
+const prog=program(`#version 300 es
+precision highp float; precision highp int;
+layout(location=0) in vec2 corner; layout(location=1) in uvec2 pr;
+uniform highp usampler2D uJOf; uniform highp sampler2D uJ; uniform highp sampler2D uJR; uniform highp sampler2D uTile; uniform highp sampler2D uInk;
+uniform vec2 uRes; uniform float uK; uniform float uW; uniform vec2 uOff; const vec2 EXO=vec2(${EX}.,0.);
+const int TW=${TW}, TS=${TS}, TROWS=${TROWS}, IW=${IW}, JTW=${JTW};
+// a pixel moves with its joint: turned by the joint's total angle about the joint's rest point
+vec2 bend(vec2 p,ivec2 q,vec2 c,out vec2 dc,out float ja){ int j=int(texelFetch(uJOf,q,0).r); ivec2 jc=ivec2(j%JTW,j/JTW);
+  vec4 S=texelFetch(uJ,jc,0); ja=S.w; vec2 R=texelFetch(uJR,jc,0).xy; float cr=cos(S.z),sr=sin(S.z); mat2 M=mat2(cr,sr,-sr,cr);
+  dc=S.xy+M*(c-R); return S.xy+M*(p-R); }
+vec2 place(vec2 p,ivec2 q,int t,out float al){
+  ivec2 tc=ivec2(t%128,t/128); vec4 A=texelFetch(uTile,tc,0); vec4 B=texelFetch(uTile,tc+ivec2(0,TROWS),0);
+  al=B.y; vec2 c=(vec2(float(t%TW),float(t/TW))+.5)*float(TS);
+  if(A.w>.5){ float cr=cos(A.z),sr=sin(A.z); vec2 r=p-c; return A.xy+vec2(r.x*cr-r.y*sr,r.x*sr+r.y*cr); }
+  vec2 dc; float ja; vec2 dp=bend(p,q,c,dc,ja); al*=ja; return dc+(dp-dc)*B.x; }
+out vec4 vC; out float vS; out float vH;
+void main(){
+  ivec2 qa=ivec2(int(pr.x)%IW,int(pr.x)/IW), qb=ivec2(int(pr.y)%IW,int(pr.y)/IW);
+  vec2 pa=vec2(qa)+.5, pb=vec2(qb)+.5; vec2 mid=(pa+pb)*.5;
+  int t=int(mid.y)/TS*TW+int(mid.x)/TS; float al;
+  vec2 a=(place(pa,qa,t,al)-EXO-uOff)*uK, b=(place(pb,qa,t,al)-EXO-uOff)*uK;
+  vec2 d=b-a; float l=length(d); vec2 dir=l>1e-4?d/l:vec2(1.,0.); vec2 n=vec2(-dir.y,dir.x);
+  float h=uW*.5+1.;
+  vec2 p=mix(a,b,corner.x)+dir*(corner.x*2.-1.)*uW*.5+n*corner.y*h;
+  vS=corner.y*h; vH=uW*.5; vC=mix(texelFetch(uInk,qa,0),texelFetch(uInk,qb,0),corner.x)*al;
+  vec2 c=p/uRes*2.-1.; gl_Position=vec4(c.x,-c.y,0.,1.); }`,
+`#version 300 es
+precision highp float; in vec4 vC; in float vS; in float vH; out vec4 o;
+void main(){ float a=clamp(vH+.5-abs(vS),0.,1.)*min(1.,vH*2.); if(a*vC.a<.003)discard; o=vC*a; }`);
+const U={};for(const n of ['uJOf','uJ','uJR','uTile','uInk','uRes','uK','uW','uOff'])U[n]=gl.getUniformLocation(prog,n);
+const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+const bCorner=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bCorner);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,-1,0,1,1,-1,1,1]),gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+const bPairs=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bPairs);gl.bufferData(gl.ARRAY_BUFFER,pairs.subarray(0,cnt),gl.STATIC_DRAW);
+gl.enableVertexAttribArray(1);gl.vertexAttribIPointer(1,2,gl.UNSIGNED_INT,0,0);gl.vertexAttribDivisor(1,1);
+gl.bindVertexArray(null);
+function tex(ifmt,fmt,type,w,h,data){const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+  gl.texImage2D(gl.TEXTURE_2D,0,ifmt,w,h,0,fmt,type,data);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t}
+const texInk=tex(gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,IW,IH,ink);
+const texJOf=tex(gl.R32UI,gl.RED_INTEGER,gl.UNSIGNED_INT,IW,IH,jOf);
+const texJ=tex(gl.RGBA32F,gl.RGBA,gl.FLOAT,JTW,JTH,jd),texJR=tex(gl.RGBA32F,gl.RGBA,gl.FLOAT,JTW,JTH,jr);
+const texTile=tex(gl.RGBA32F,gl.RGBA,gl.FLOAT,128,TROWS*2,tileData);
+const texTInk=tex(gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,IW,IH,tink);
+function sprite(inkTex,t){if(!t){t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,SPR,SPR,0,gl.RGBA,gl.UNSIGNED_BYTE,null)}
+  const fb=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,fb);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);
+  drawArt(SPR,SPR,SK,SX0-EX,SY0,inkTex);gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(fb);
+  gl.bindTexture(gl.TEXTURE_2D,t);gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);return t}
+const mprog=program(`#version 300 es
+precision highp float; layout(location=0) in vec2 corner; uniform mat3 uT; uniform vec2 uRes; out vec2 vUV;
+void main(){ vec2 u=vec2(corner.x,(corner.y+1.)*.5); vUV=u; vec2 p=(uT*vec3(u,1.)).xy; vec2 c=p/uRes*2.-1.; gl_Position=vec4(c.x,-c.y,0.,1.); }`,
+`#version 300 es
+precision highp float; in vec2 vUV; uniform sampler2D uC; uniform sampler2D uTm; uniform float uG; uniform float uA; uniform int uMode; uniform vec4 uCol; out vec4 o;
+void main(){
+  if(uMode==1){ float e=1.-abs(vUV.y*2.-1.); o=uCol*uA*clamp(e*2.5,0.,1.); return; }   // the stalk
+  vec2 uv=vec2(vUV.x,1.-vUV.y); vec4 c=texture(uC,uv); vec4 t=texture(uTm,uv); float p=t.a>.004?t.r/t.a:1.;
+  float vis=clamp((uG-p)/.05+1.,0.,1.); float m=smoothstep(1.,.78,length(vUV-.5)*2.);
+  o=c*vis*m*uA; }`);
+const MU={};for(const n of ['uT','uRes','uC','uTm','uG','uA','uMode','uCol'])MU[n]=gl.getUniformLocation(mprog,n);
+const vaoM=gl.createVertexArray();gl.bindVertexArray(vaoM);gl.bindBuffer(gl.ARRAY_BUFFER,bCorner);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.bindVertexArray(null);
+let fxR=null;
+function fxInit(rd,NR,dark){
+  const bR=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bR);gl.bufferData(gl.ARRAY_BUFFER,rd,gl.STATIC_DRAW);
+  const rprog=program(`#version 300 es
+precision highp float; layout(location=0) in vec2 corner; layout(location=1) in vec4 r0; layout(location=2) in vec4 r1; layout(location=3) in vec4 r2;
+uniform vec2 uRes; uniform float uK; uniform vec2 uHub; uniform float uT; uniform vec2 uM; uniform float uMin;
+out float vA; out vec3 vC; out float vS; out float vB; out float vW; out float vR; out float vTr; out float vTier; out vec2 vArt;
+const vec2 EXO=vec2(${EX}.,0.);
+void main(){ float ang=r0.x+0.025*sin(uT*0.05+r1.w); vec2 d=vec2(cos(ang),sin(ang)), n=vec2(-d.y,d.x);
+  float len=r0.z*(0.88+0.12*sin(uT*0.11+r1.w*1.7));
+  vR=r0.y+corner.x*len; vec2 p=uHub+d*vR; vArt=p;
+  float sw=uT*0.045, da=abs(mod(ang-sw+3.14159,6.28318)-3.14159), sweep=exp(-da*da*30.);
+  vec2 tm=uM-uHub; float ma=atan(tm.y,tm.x), dm=abs(mod(ang-ma+3.14159,6.28318)-3.14159), near=uMin*exp(-dm*dm*120.)*smoothstep(1100.,150.,length(tm));
+  vB=0.5+0.35*sin(uT*0.31+r1.w*3.1)+1.3*sweep+1.6*near; vB=vB/(1.+0.35*vB);   // soft cap vW=r0.w; vTr=r2.x; vTier=r2.y;
+  float hw=r2.y>1.5?r0.w:(r0.w+12.)*0.5;
+  vec2 px=(p-EXO)*uK+n*corner.y*hw;
+  vec2 c=px/uRes*2.-1.; gl_Position=vec4(c.x,-c.y,0.,1.); vA=corner.x; vS=corner.y; vC=r1.xyz; }`,
+`#version 300 es
+precision highp float; in float vA; in vec3 vC; in float vS; in float vB; in float vW; in float vR; in float vTr; in float vTier; in vec2 vArt; uniform float uDark; uniform vec2 uTitle; out vec4 o;
+void main(){ float along=smoothstep(0.,.25,vA)*pow(1.-vA,1.3);
+  float inside=mix(0.55,1.,smoothstep(200.,700.,vR));   // behind the ink now: it shows through the gaps of the lace
+  float gap=mix(1.,mix(0.12,1.,vTr),smoothstep(380.,620.,vR));
+  gap*=mix(0.35,1.,smoothstep(90.,320.,length((vArt-uTitle)*vec2(1.,1.6))));   // soften near the title, do not empty that side   // past the rim, only light that found a gap stays strong
+  vec3 c;
+  if(vTier>1.5){ float x=abs(vS); c=vC*exp(-x*x*3.5)*along*vB*0.05*gap*mix(.4,1.,inside); }
+  else{ float x=abs(vS)*(vW+12.)*0.5, cw=max(vW*0.5,0.6), core=exp(-x*x/(2.*cw*cw)), halo=exp(-x*x/(2.*1.8*1.8)), pen=exp(-x*x/(2.*4.5*4.5));   // core, halo, wide penumbra
+    float wcore=vTier<0.5?0.8:0.3;
+    c=(vec3(.9,.97,1.)*core*wcore+vC*halo*0.7+vC*pen*0.22)*along*vB*inside*gap; }
+  if(uDark>.5){ o=vec4(c*0.55,0.); } else { float a=clamp(max(c.r,max(c.g,c.b))*.45,0.,1.); o=vec4(vC*.55*a,a); } }`);
+  const sprog=program(`#version 300 es
+precision highp float; layout(location=0) in vec2 corner; out vec2 vP; uniform vec2 uRes;
+void main(){ vec2 u=vec2(corner.x,(corner.y+1.)*.5); vP=u*uRes; gl_Position=vec4(u*2.-1.,0.,1.); }`,
+`#version 300 es
+precision highp float; in vec2 vP; uniform vec2 uRes; uniform float uK; uniform vec2 uHub; uniform float uT; uniform float uDark; out vec4 o;
+const vec2 EXO=vec2(${EX}.,0.);
+const vec3 A1=vec3(.2,.95,.85), A2=vec3(.35,.8,1.), A3=vec3(1.,.72,.3), A4=vec3(1.,.84,.42);
+void main(){ vec2 art=vec2(vP.x,uRes.y-vP.y)/uK+EXO; vec2 q=art-uHub; float r=length(q), ang=atan(q.y,q.x);
+  vec3 acc=vec3(0.);
+  float px=1./(uK*max(r,1.));   // one screen pixel as an angle at this radius
+  for(int k=0;k<4;k++){ float fk=float(k), dir=mod(fk,2.)<1.?1.:-1.;
+    vec3 col=k==0?A1:k==1?A2:k==2?A3:A4;
+    float reach=2600.+fk*700.+400.*sin(uT*0.05+fk*2.);
+    float rad=smoothstep(380.,700.,r)*smoothstep(reach,reach*0.45,r)*(0.8+0.2*sin(r*0.012-uT*0.4+fk*3.));
+    for(int f=0;f<3;f++){ float ff=float(f);   // each wedge = 3 offset facets, each with a crisp 1-px leading edge
+      float lead=-1.1+fk*0.85+uT*0.011*dir+ff*0.035*dir, w=(0.16+0.06*fk)*(1.-ff*0.25);
+      float u=mod((ang-lead)*dir+3.14159,6.28318)-3.14159;
+      if(u<-3.*px||u>w)continue; float t=max(u,0.)/w;
+      float line=exp(-u*u/(2.*px*px*0.6)), body=smoothstep(0.,px,u)*0.26*exp(-t*3.5)*(1.-ff*0.45);
+      acc+=(col*body+(vec3(1.)*0.28+col*0.35)*line*(1.-ff*0.35)*(1.-t))*rad; } }
+  float g1=exp(-r/70.)*0.32, g2=exp(-r*r/(2.*320.*320.))*0.10;
+  acc+=vec3(.6,1.,.85)*g1+vec3(.45,.85,.75)*g2;
+  for(int k=0;k<3;k++){ float fk=float(k), c=fk*2.09+uT*0.02*(1.+fk*.3), da=abs(mod(ang-c+3.14159,6.28318)-3.14159);
+    acc+=mix(A2,A1,fk*.5)*exp(-da*da*2.)*smoothstep(300.,900.,r)*smoothstep(3200.,900.,r)*0.04; }   // faint washes reach the far edge
+  float dith=fract(52.9829189*fract(dot(vP,vec2(.06711056,.00583715))))/255.;
+  if(uDark>.5){ o=vec4(acc+dith,0.); } else { float a=clamp(max(acc.r,max(acc.g,acc.b))*.5,0.,1.); o=vec4(acc*a*.5,a*.6); } }`);
+  const RU={},SU={};for(const n of ['uRes','uK','uHub','uT','uM','uMin','uDark','uTitle'])RU[n]=gl.getUniformLocation(rprog,n);
+  for(const n of ['uRes','uK','uHub','uT','uDark'])SU[n]=gl.getUniformLocation(sprog,n);
+  const vaoR=gl.createVertexArray();gl.bindVertexArray(vaoR);gl.bindBuffer(gl.ARRAY_BUFFER,bCorner);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,bR);gl.enableVertexAttribArray(1);gl.vertexAttribPointer(1,4,gl.FLOAT,false,48,0);gl.vertexAttribDivisor(1,1);
+  gl.enableVertexAttribArray(2);gl.vertexAttribPointer(2,4,gl.FLOAT,false,48,16);gl.vertexAttribDivisor(2,1);
+  gl.enableVertexAttribArray(3);gl.vertexAttribPointer(3,4,gl.FLOAT,false,48,32);gl.vertexAttribDivisor(3,1);gl.bindVertexArray(null);
+  const vaoS=gl.createVertexArray();gl.bindVertexArray(vaoS);gl.bindBuffer(gl.ARRAY_BUFFER,bCorner);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);gl.bindVertexArray(null);
+  fxR=f=>{gl.viewport(0,0,W,H);gl.enable(gl.BLEND);
+    if(dark)gl.blendFunc(gl.ONE,gl.ONE);else gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(sprog);gl.bindVertexArray(vaoS);gl.uniform2f(SU.uRes,W,H);gl.uniform1f(SU.uK,K);gl.uniform2f(SU.uHub,HUB.x,HUB.y);gl.uniform1f(SU.uT,f.t);gl.uniform1f(SU.uDark,dark);
+    gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
+    gl.useProgram(rprog);gl.bindVertexArray(vaoR);gl.uniform2f(RU.uRes,W,H);gl.uniform1f(RU.uK,K);gl.uniform2f(RU.uHub,HUB.x,HUB.y);gl.uniform1f(RU.uT,f.t);
+    gl.uniform2f(RU.uM,f.mx,f.my);gl.uniform1f(RU.uMin,f.mOn);gl.uniform1f(RU.uDark,dark);gl.uniform2f(RU.uTitle,f.tx,f.ty);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,NR);gl.bindVertexArray(null)}}
 function drawArt(w,h,k,ox,oy,inkTex,keep){
   gl.viewport(0,0,w,h);if(!keep){gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT)}
   gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
@@ -641,19 +896,29 @@ function drawArt(w,h,k,ox,oy,inkTex,keep){
   gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,texJOf);gl.uniform1i(U.uJOf,4);
   gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,texTile);gl.uniform1i(U.uTile,1);
   gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,inkTex);gl.uniform1i(U.uInk,2);
-  gl.uniform2f(U.uRes,w,h);gl.uniform1f(U.uK,k);gl.uniform2f(U.uOff,ox,oy);gl.uniform1f(U.uW,LW==='auto'?Math.max(1,0.94*k):LW==='k'?k:+LW);
+  gl.uniform2f(U.uRes,w,h);gl.uniform1f(U.uK,k);gl.uniform2f(U.uOff,ox,oy);gl.uniform1f(U.uW,lineW(k));
   gl.bindVertexArray(vao);gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,NS);
   gl.bindVertexArray(null);gl.activeTexture(gl.TEXTURE0);
 }
-requestAnimationFrame(frame);
+const upJ=a=>{gl.bindTexture(gl.TEXTURE_2D,texJ);gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,JTW,JTH,gl.RGBA,gl.FLOAT,a)};
+return {name:'webgl2',upJ,fxInit,
+  sprite:w=>sprite(w?texTInk:texInk),
+  free:q=>{gl.deleteTexture(q.tc);gl.deleteTexture(q.tt)},
+  render(fx,md){upJ(jd);
+    if(fx){gl.viewport(0,0,W,H);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);fxR(fx);drawArt(W,H,K,0,0,texInk,true)}   // light sits behind the ink
+    else drawArt(W,H,K,0,0,texInk);
+    if(!md.length)return;
+    gl.viewport(0,0,W,H);gl.useProgram(mprog);gl.bindVertexArray(vaoM);gl.uniform2f(MU.uRes,W,H);
+    gl.uniform1i(MU.uC,5);gl.uniform1i(MU.uTm,6);
+    for(const d of md){const T=d.T;gl.uniform1i(MU.uMode,d.mode);gl.uniform1f(MU.uA,d.a);
+      if(d.mode===1)gl.uniform4f(MU.uCol,...STALK);
+      else{gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,d.q.tc);gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,d.q.tt);gl.uniform1f(MU.uG,d.g)}
+      gl.uniformMatrix3fv(MU.uT,false,[T[0],T[1],0, T[2],T[3],0, T[4],T[5],1]);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}
+    gl.bindVertexArray(null);gl.activeTexture(gl.TEXTURE0)},
+  async read(cx,cy,w,h){const o=new Uint8Array(w*h*4),r=new Uint8Array(w*h*4);gl.readPixels(cx,H-cy-h,w,h,gl.RGBA,gl.UNSIGNED_BYTE,o);
+    for(let y=0;y<h;y++)r.set(o.subarray((h-1-y)*w*4,(h-y)*w*4),y*w*4);return r}}
+}
 
-// test hook: copy a small part of the real screen buffer, shown enlarged with hard pixel edges
-function peek(cx,cy,w,h,z){render();const o=new Uint8Array(w*h*4);gl.readPixels(cx,H-cy-h,w,h,gl.RGBA,gl.UNSIGNED_BYTE,o);
-  const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d'),id=x.createImageData(w,h);
-  const bg=[245,239,228];for(let y=0;y<h;y++)for(let i=0;i<w;i++){const a=((h-1-y)*w+i)*4,b=(y*w+i)*4,k=255-o[a+3];for(let q=0;q<3;q++)id.data[b+q]=o[a+q]+bg[q]*k/255;id.data[b+3]=255}
-  x.putImageData(id,0,0);let v=document.getElementById('peek');if(!v){v=document.createElement('img');v.id='peek';document.body.appendChild(v)}
-  v.src=c.toDataURL();v.style.cssText=`position:fixed;right:0;top:0;width:${w*z}px;height:${h*z}px;image-rendering:pixelated;z-index:9;border:1px solid #000`}
-window.__dand={fly(){const o=[];for(let j=0;j<NJ&&o.length<6;j++)if(jst[j]===1){const f=j*10;o.push([Math.round(jf[f]),Math.round(jf[f+1]),+landT[j].toFixed(1),+jd[j*4+3].toFixed(2)])}return {o,ground:Math.round(innerHeight*DPR/K),right:Math.round(innerWidth*DPR/K+EX),fps:Math.round(fps)}},seed(n){const now=performance.now()/1000;for(let i=0;i<n;i++){const s=pickLanding();if(s)spawnMini(s,now-MGROW)}dirty=3;return minis.length},shape(){let none=0,short=0,hidden=0;for(let j=0;j<NJ;j++){if(jst[j]===5)none++;if(gS[j]>0&&gS[j]<0.99)short++;if(aS[j]===0&&jst[j]!==5)hidden++}return {none,short,hidden}},peek,segments:NS,joints:NJ,worst(){let b=-1,d=0;for(let j=0;j<NJ;j++){const e=Math.hypot(jd[j*4]-jrx[j],jd[j*4+1]-jry[j]);if(e>d){d=e;b=j}}return{j:b,d,p:jpar[b],st:jst[b],px:jpx[b],w:jd[b*4+3],mv:jmv[b],awake,flying}},flashes(){let n=0;for(let j=0;j<NJ;j++)if(jst[j]===2&&jd[j*4+3]>0)n++;return n},growCurve(){const o=[];let tot=0;for(let j=0;j<NJ;j++)tot+=jpx[j]-(0);const own=new Float32Array(NJ);for(let j=0;j<NJ;j++)own[j]=jpx[j];for(let j=0;j<NJ;j++)if(jpar[j]>=0)own[jpar[j]]-=jpx[j];let T=0;for(let j=0;j<NJ;j++)T+=own[j];const sec=[0.25,0.5,1,2,3,4,6,8,10,12,14,16],done=[],started=[];for(const t of sec){const x=Math.min(1,t/GROW)*256,i=Math.min(255,x|0),f=QT[i]+(QT[i+1]-QT[i])*(x-i);let d=0,st=0;for(let j=0;j<NJ;j++){if(jt0[j]+jdur[j]<=f)d+=own[j];if(jt0[j]<=f)st+=own[j]}done.push(Math.round(100*d/T));started.push(Math.round(100*st/T))}return{sec,started,done}},regrowInfo(only){const out=[];const now=performance.now()/1000;for(let r=0;r<NJ;r++){if(jst[r]!==3||jpx[r]<150||(only!==undefined&&r!==only))continue;let n=0,full=0,vis=0;const inS=new Uint8Array(NJ);inS[r]=1;for(let j=r;j<NJ;j++){if(j>r&&!(jpar[j]>=0&&inS[jpar[j]]))continue;inS[j]=1;n++;const a=jd[j*4+3];if(a>0.99)full++;if(a>0.01)vis++}out.push({span:+(subEnd[r]-jt0[r]).toFixed(0),dur:+rgRate[r].toFixed(1),own:+(jt0[r]+jdur[r]-jt0[r]).toFixed(0),r,px:jpx[r],t:+(now-jt[r]).toFixed(1),visible:+(vis/n).toFixed(2),full:+(full/n).toFixed(2)})}return only!==undefined?out:out.slice(0,3)},stats(){const c=[0,0,0,0,0],px=[0,0,0,0,0];let big=0;for(let j=0;j<NJ;j++)if(jst[j]){c[jst[j]]++;px[jst[j]]+=jpx[j];big=Math.max(big,jpx[j])}return{count:c,pixels:px,biggest:big,flying}},get maxMove(){let d=0;for(let j=0;j<NJ;j++)d=Math.max(d,Math.hypot(jd[j*4]-jrx[j],jd[j*4+1]-jry[j]));return d},get maxAngle(){let a=0;for(let j=0;j<NJ;j++)a=Math.max(a,Math.abs(jo[j]));return a},links:LINKS,minis,get K(){return K},get fps(){return fps},get simMs(){return simMs},blow};
 })();
 </script>
 </body>
